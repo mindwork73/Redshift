@@ -54,3 +54,9 @@ Redshift-Android/
 # Gradle distribution
 *.zip
 app_icons/
+
+# Claude working backups
+backups-claude/
+
+# Release artifacts (signed APKs, R8 mapping files) are archived locally, not committed
+/releases/

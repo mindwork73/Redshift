@@ -1,21 +1,24 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
+# RedShift R8 rules.
 #
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# Most libraries ship their own consumer rules (OkHttp, WorkManager, AndroidX, the olcRTC
+# gomobile AAR keeps go.** and mobile.**). The rules below cover what R8 cannot see.
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# JNI: libsingbox.so and libcloexec.so resolve these by their exact class and method names
+# (Java_com_example_service_SingBoxNative_start, ...). The default config keeps native method
+# names; this also pins the class names and the bridges' Kotlin objects.
+-keep class com.example.service.SingBoxNative { *; }
+-keep class com.example.service.CloexecNative { *; }
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# Implementations of gomobile callback interfaces are invoked from Go through JNI.
+-keep class * implements mobile.SessionListener { *; }
+-keep class * implements mobile.SocketProtector { *; }
+-keep class * implements mobile.LogWriter { *; }
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# OkHttp 4.10 probes optional TLS providers that are not on Android (newer OkHttp ships these).
+-dontwarn org.bouncycastle.jsse.**
+-dontwarn org.conscrypt.**
+-dontwarn org.openjsse.**
+
+# Readable crash stack traces in diagnostics; the mapping file is produced per release.
+-keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile

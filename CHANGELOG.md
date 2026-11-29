@@ -2,6 +2,37 @@
 
 ## [Unreleased]
 
+### 0.3.25 (2026-11-30)
+- Kill switch: the app now supports the system Always-on VPN. With "Block connections without VPN"
+  Android drops all traffic while the tunnel is down; when the system starts the VPN the app connects
+  to the last selected server. New "Kill switch" row in Settings opens the system VPN screen.
+- Smaller APK (~35 MB instead of ~69 MB): removed an unused second copy of the sing-box binary and
+  unused libraries (Room, Retrofit, Moshi, Navigation, Material Icons), enabled R8 code and resource shrinking.
+- Settings: removed options that did nothing (start on boot, allow LAN, bypass local/LAN stubs);
+  "Local port" now shows the real local proxy port (10808).
+- Code: package renamed to ru.redpillcloud.redshift (applicationId unchanged, updates install as usual);
+  removed the unreachable userspace TCP/IP fallback; single string dictionary; data model split out.
+
+### 0.3.24 (2026-11-26)
+- Quick Settings tile: long-pressing the RedPill tile now opens the app's main screen
+  instead of the system "App info" page (added a QS_TILE_PREFERENCES handler to MainActivity).
+
+### 0.3.23 (2026-11-21)
+- Notification shade controls: the VPN notification has a "Disconnect" button and opens the app on tap.
+  After disconnecting from the shade a dismissible "Disconnected · <server>" notification offers
+  "Connect" to the same server (in the background when the app state is alive and VPN consent is
+  granted, otherwise it opens the app). New `ShadeControls` / `ShadeActionReceiver`.
+- Quick Settings tile: connects to the current server in the background without opening the app,
+  shows CONNECTING, refreshes on every state change; on Android 14+ the app is opened via
+  `startActivityAndCollapse(PendingIntent)` (plain startActivity no longer works there).
+- Tests: `ShadeControlsTest`.
+
+### 0.3.22 (2026-11-18)
+- Settings: the selected option in segmented controls (routing mode, split tunnelling,
+  auto-refresh interval) is now dark text on the mint segment instead of white — it was unreadable.
+- One-tap subscription import: `redshift://import/<https subscription url>` (also `?url=`).
+  Only https links on redpillcloud.ru are accepted. Used by the "Add to app" page of the bot and cabinet.
+
 ### Added
 - REST API server (FastAPI) on NL server at `/opt/redpill-bot/api.py`
   - Endpoints: user info, subscription, devices, admin (grant/extend/revoke/reissue)
