@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### 0.3.26 (2026-11-30)
+- Fix: 0.3.25 crashed on start (WorkManager database was stripped by R8). Room 2.7 is pinned again
+  and its database constructor is kept explicitly.
+
 ### 0.3.25 (2026-11-30)
 - Kill switch: the app now supports the system Always-on VPN. With "Block connections without VPN"
   Android drops all traffic while the tunnel is down; when the system starts the VPN the app connects

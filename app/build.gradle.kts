@@ -17,7 +17,7 @@ android {
     // Поднимай ВЕРСИЮ_ПРИЛОЖЕНИЯ при каждом релизе/сборке — versionCode
     // пересчитается автоматически, и Android корректно перезапишет APK.
     // Пока продукт не готов — держим мажор 0 (0.x.y).
-    val appVersionName = System.getenv("APP_VERSION") ?: "0.3.25"
+    val appVersionName = System.getenv("APP_VERSION") ?: "0.3.26"
     val versionParts = appVersionName.split('.').map { it.toInt() }
     versionCode = versionParts[0] * 1_000_000 + versionParts[1] * 10_000 + versionParts[2] * 100
     versionName = appVersionName
@@ -108,6 +108,10 @@ dependencies {
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.okhttp)
   implementation(libs.androidx.work.runtime.ktx)
+  // WorkManager runs on Room. Pin Room 2.7: the Room 2.5 that WorkManager 2.9 pulls in by itself
+  // ships R8 rules without <init>(), so R8 full mode stripped WorkDatabase_Impl's constructor and
+  // the app crashed on start (0.3.25).
+  implementation(libs.androidx.room.runtime)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)

@@ -19,6 +19,10 @@
 -dontwarn org.conscrypt.**
 -dontwarn org.openjsse.**
 
+# Room databases (WorkManager's WorkDatabase_Impl) are created reflectively through their
+# no-arg constructor. R8 full mode drops it unless kept explicitly (0.3.25 crashed on start).
+-keep class * extends androidx.room.RoomDatabase { <init>(); }
+
 # Readable crash stack traces in diagnostics; the mapping file is produced per release.
 -keepattributes SourceFile,LineNumberTable
 -renamesourcefileattribute SourceFile
