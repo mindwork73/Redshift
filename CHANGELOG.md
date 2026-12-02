@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### 0.3.30 (2026-12-02)
+- Revert the 0.3.28 XHTTP change (Host in the transport "host" option, explicit mode): a user's app
+  crashed when connecting to "Нидерланды · Основной" (XHTTP). XHTTP config is back to 0.3.26, where it worked.
+- Diagnostics include why the process last exited (Android 11+), the newest Kotlin crash and the
+  Go core's panic output (fd 2 now goes to a file); keys and UUIDs are masked.
+- Fix speed formatting on Russian-locale phones ("0 0 КБ/с" instead of "0,0").
+
 ### 0.3.29 (2026-12-02)
 - VPN notification shows live traffic: "↓ download speed · ↑ upload speed · total", refreshed every
   2 s while connected and the screen is on (no updates with the screen off or when unchanged).

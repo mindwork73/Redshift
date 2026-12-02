@@ -125,12 +125,58 @@ object DiagnosticExporter {
                 coreEvents.takeLast(40).forEach { w.write("core_event=$it\n") }
                 w.write("note=core_events_are_allowlisted_categories_not_raw_logs; no_handshake_event_does_not_prove_no_handshake\n")
                 w.write("Diagnostic details containing subscription credentials are omitted.\n")
+                writeCrashInfo(context, w)
             }
             out
         } catch (e: Exception) {
             null
         }
     }
+
+    /**
+     * Why the process died recently (Android 11+), the newest saved Kotlin crash and the tail
+     * of the Go core's panic output. Stack traces carry no subscription data; anything shaped
+     * like a key or UUID is masked anyway.
+     */
+    private fun writeCrashInfo(context: Context, w: java.io.Writer) {
+        w.write("\n================ process exits ================\n")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                val am = context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+                val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
+                am.getHistoricalProcessExitReasons(context.packageName, 0, 5).forEach { e ->
+                    w.write("exit=${fmt.format(Date(e.timestamp))} reason=${exitReason(e.reason)} status=${e.status} " +
+                        "importance=${e.importance} desc=${mask(e.description.orEmpty())}\n")
+                }
+            } catch (e: Exception) {
+                w.write("(unavailable: ${e.javaClass.simpleName})\n")
+            }
+        } else {
+            w.write("(android < 11)\n")
+        }
+        val crashes = File(context.filesDir, "crashes").listFiles()?.sortedByDescending { it.lastModified() }.orEmpty()
+        w.write("\n================ kotlin crashes (${crashes.size}) ================\n")
+        crashes.take(2).forEach { f ->
+            w.write("--- ${f.name}\n")
+            w.write(mask(f.readText().take(6_000)))
+            w.write("\n")
+        }
+        val stderr = File(context.filesDir, ru.redpillcloud.redshift.RedShiftApp.NATIVE_STDERR_FILE)
+        w.write("\n================ core stderr (tail) ================\n")
+        if (stderr.exists()) w.write(mask(stderr.readText().takeLast(12_000))) else w.write("(none)\n")
+    }
+
+    private fun exitReason(code: Int): String = when (code) {
+        1 -> "EXIT_SELF"; 2 -> "SIGNALED"; 3 -> "LOW_MEMORY"; 4 -> "CRASH"; 5 -> "CRASH_NATIVE"
+        6 -> "ANR"; 7 -> "INITIALIZATION_FAILURE"; 8 -> "PERMISSION_CHANGE"; 9 -> "EXCESSIVE_RESOURCE_USAGE"
+        10 -> "USER_REQUESTED"; 11 -> "USER_STOPPED"; 12 -> "DEPENDENCY_DIED"; 13 -> "OTHER"
+        14 -> "FREEZER"; 15 -> "PACKAGE_STATE_CHANGE"; 16 -> "PACKAGE_UPDATED"
+        else -> "UNKNOWN($code)"
+    }
+
+    private val UUID_RE = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+    private val KEYLIKE_RE = Regex("[A-Za-z0-9+_=-]{32,}")
+    private fun mask(text: String): String = KEYLIKE_RE.replace(UUID_RE.replace(text, "<uuid>"), "<masked>")
 
     private fun section(w: java.io.Writer, title: String, file: File) {
         w.write("\n================ $title ================\n")

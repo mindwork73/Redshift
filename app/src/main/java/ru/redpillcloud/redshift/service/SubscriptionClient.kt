@@ -464,23 +464,9 @@ class SubscriptionClient(
             fingerprint = params["fp"] ?: "chrome",
             path = decodedPath,
             host = decodedHost,
-            extra = xhttpExtra(params),
+            extra = params["extra"] ?: "",
             alpn = params["alpn"] ?: ""
         )
-    }
-
-    /**
-     * The link's `extra` (xray XHTTP JSON), with the link's `mode=` merged in when the JSON
-     * does not set one, so the config generator sees both in one place.
-     */
-    private fun xhttpExtra(params: Map<String, String>): String {
-        val raw = params["extra"].orEmpty()
-        val mode = params["mode"].orEmpty()
-        if (mode.isBlank() || params["type"] != "xhttp") return raw
-        val extra = if (raw.isBlank()) "" else try { java.net.URLDecoder.decode(raw, "UTF-8") } catch (_: Exception) { raw }
-        val json = try { if (extra.isBlank()) JSONObject() else JSONObject(extra) } catch (_: Exception) { return extra }
-        if (!json.has("mode")) json.put("mode", mode)
-        return json.toString()
     }
 
     private fun parseVmessUri(uri: String, name: String, flag: String, index: Int): SubServer? {
