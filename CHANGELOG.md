@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### 0.3.28 (2026-12-02)
+- Fix: XHTTP servers ("🇺🇸 США · XHTTP") did not connect: the Host was put into the header map,
+  which Go's HTTP client ignores, so the bridge IP was sent as Host. It now goes into the XHTTP
+  `host` option (= SNI unless the link sets `host`), as xray/Happ do. An explicit `mode=` from the
+  link (packet-up / stream-up / stream-one) is passed on; `auto` keeps the core default.
+- Includes 0.3.27 (never published separately).
+
 ### 0.3.27 (2026-12-01)
 - Fix: servers that share a bridge address (same address:port, different SNI — e.g. NL REALITY,
   US XHTTP) were merged into one on import, so new subscription servers never appeared.

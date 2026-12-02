@@ -355,13 +355,26 @@ class SingBoxConfigGenerator {
                     transport.put("path", path)
                     val headers = JSONObject()
                     val hostHeader = s.host.ifEmpty { s.sni }
-                    if (hostHeader.isNotEmpty()) headers.put("Host", hostHeader)
+                    if (network == "xhttp") {
+                        // XHTTP has its own "host" option. Go's HTTP client ignores a "Host" entry
+                        // in the header map, so passing it there sent the bridge IP as the Host and
+                        // servers that check it (US XHTTP) rejected the connection. xray clients
+                        // (Happ) default the Host to the SNI the same way.
+                        if (hostHeader.isNotEmpty()) transport.put("host", hostHeader)
+                        xhttpMode(s)?.let { transport.put("mode", it) }
+                    } else if (hostHeader.isNotEmpty()) {
+                        headers.put("Host", hostHeader)
+                    }
                     val extra = parseExtra(s.extra)
                     if (extra != null) {
                         val extraHeaders = extra.optJSONObject("headers")
                         if (extraHeaders != null) {
                             extraHeaders.keys().forEach { key ->
-                                headers.put(key, extraHeaders.optString(key))
+                                if (network == "xhttp" && key.equals("Host", ignoreCase = true)) {
+                                    transport.put("host", extraHeaders.optString(key))
+                                } else {
+                                    headers.put(key, extraHeaders.optString(key))
+                                }
                             }
                         }
                         val extraPath = extra.optString("path", "")
@@ -374,6 +387,15 @@ class SingBoxConfigGenerator {
         }
 
         return out
+    }
+
+    /**
+     * XHTTP mode from the link (`mode=` parameter, kept in [SubServer.extra] by the parser).
+     * Only explicit modes are passed on; "auto" or anything unknown leaves the core default.
+     */
+    private fun xhttpMode(s: SubServer): String? {
+        val mode = parseExtra(s.extra)?.optString("mode", "").orEmpty().lowercase()
+        return mode.takeIf { it == "packet-up" || it == "stream-up" || it == "stream-one" }
     }
 
     private fun parseExtra(extra: String): org.json.JSONObject? {
