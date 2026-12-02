@@ -12,6 +12,9 @@ object UiText {
 
     private val strings = mapOf(
         "whitelist_servers" to mapOf("en" to "Whitelists", "ru" to "Белые списки"),
+        "servers_section_subscription" to mapOf("en" to "Subscription", "ru" to "Подписка"),
+        "servers_section_amnezia" to mapOf("en" to "Amnezia", "ru" to "Amnezia"),
+        "servers_section_other" to mapOf("en" to "Other", "ru" to "Другие"),
         // ── Navigation (§6) ──
         "nav_home" to mapOf("en" to "Home", "ru" to "Главная"),
         "nav_servers" to mapOf("en" to "Servers", "ru" to "Серверы"),

@@ -54,15 +54,6 @@ import ru.redpillcloud.redshift.ui.theme.RedSize
 import ru.redpillcloud.redshift.ui.theme.RedSpace
 import ru.redpillcloud.redshift.ui.theme.RedType
 import ru.redpillcloud.redshift.ui.theme.VpnColors
-import java.util.Locale
-
-/** Servers whose name marks them as a whitelist ("БС"/"BS"), plus any OLCRTC connection,
- *  go into a separate trailing section. */
-private fun isWhitelistServer(server: Server): Boolean {
-    val name = server.name.uppercase(Locale.US)
-    val protocol = server.protocol.uppercase(Locale.US)
-    return name.contains("БС") || name.contains("BS") || protocol.contains("OLCRTC")
-}
 
 /**
  * Servers tab (REDESIGN.md §8.2): the real `RedShiftState.servers` list — no limits,
@@ -77,33 +68,9 @@ fun ServersScreen() {
     val selectedId = RedShiftState.selectedServerId
     val sortByPing = RedShiftState.sortByPing
 
-    // Whitelisted ("БС"/"BS") servers form their own trailing section (§ user request).
-    val whitelistedServers = servers.filter { isWhitelistServer(it) }
-    val regularServers = servers.filterNot { isWhitelistServer(it) }
-
-    // Order: Amnezia -> Hysteria -> Trojan/SS -> other protocols; active first, then latency, then name.
-    fun protocolGroup(server: Server): Int {
-        val p = server.protocol.uppercase(Locale.US)
-        return when {
-            p.contains("AMNEZIA") -> 0
-            p.contains("HYSTERIA") -> 1
-            p.contains("TROJAN") || p.contains("SHADOWSOCKS") || p == "SS" -> 2
-            p.contains("OLCRTC") -> 3
-            else -> 4
-        }
-    }
-
-    val ordered = regularServers.sortedWith(
-        compareBy<Server> { protocolGroup(it) }
-            .thenBy { if (sortByPing && it.latency > 0) it.latency else Int.MAX_VALUE }
-            .thenBy { it.name }
-    )
-
-    val whitelistOrdered = whitelistedServers.sortedWith(
-        compareBy<Server> { isWhitelistServer(it) }
-            .thenBy { if (sortByPing && it.latency > 0) it.latency else Int.MAX_VALUE }
-            .thenBy { it.name }
-    )
+    // Sections: subscription (in the subscription's own order, "⚡ Авто" first as in Happ),
+    // Amnezia keys, whitelist servers, then anything added by hand.
+    val sections = groupServers(servers, sortByPing)
 
     Screen(scrollable = true) {
         ScreenHeader(
@@ -153,51 +120,29 @@ fun ServersScreen() {
         if (servers.isEmpty()) {
             EmptyServers(onAddSubscription = { showImportSheet = true })
         } else {
-            SectionTitle(text = "${t("all_servers")} (${ordered.size})")
             Text(
                 text = t("delete_server_hint"),
                 style = RedType.Caption,
                 color = VpnColors.TextTertiary
             )
-            Spacer(Modifier.height(RedSpace.Xs))
-
-            GlassSurface(
-                modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 0.dp, vertical = RedSpace.Xs)
-            ) {
-                ordered.forEachIndexed { index, server ->
-                    ServerRow(
-                        server = server,
-                        isActive = server.id == selectedId,
-                        showDivider = index != ordered.lastIndex,
-                        onClick = {
-                            // Always means "tunnel me through this server": while a session
-                            // is live (or still connecting) the old one is torn down first,
-                            // otherwise the service keeps the olcRTC room / SOCKS port and
-                            // the new attempt fails behind the dying one.
-                            RedShiftState.selectServer(server.id)
-                            RedShiftState.restartConnection()
-                        },
-                        onLongClick = { serverToDelete = server }
-                    )
-                }
-            }
-
-            if (whitelistOrdered.isNotEmpty()) {
+            sections.forEach { (section, list) ->
                 Spacer(Modifier.height(RedSpace.M))
-                SectionTitle(text = t("whitelist_servers"))
+                SectionTitle(text = "${t(section.titleKey)} (${list.size})")
                 Spacer(Modifier.height(RedSpace.Xs))
-
                 GlassSurface(
                     modifier = Modifier.fillMaxWidth(),
                     contentPadding = PaddingValues(horizontal = 0.dp, vertical = RedSpace.Xs)
                 ) {
-                    whitelistOrdered.forEachIndexed { index, server ->
+                    list.forEachIndexed { index, server ->
                         ServerRow(
                             server = server,
                             isActive = server.id == selectedId,
-                            showDivider = index != whitelistOrdered.lastIndex,
+                            showDivider = index != list.lastIndex,
                             onClick = {
+                                // Always means "tunnel me through this server": while a session
+                                // is live (or still connecting) the old one is torn down first,
+                                // otherwise the service keeps the olcRTC room / SOCKS port and
+                                // the new attempt fails behind the dying one.
                                 RedShiftState.selectServer(server.id)
                                 RedShiftState.restartConnection()
                             },

@@ -22,7 +22,9 @@ internal fun dedupeServerArray(arr: JSONArray): JSONArray {
         val key = endpointKey(
             obj.optString("protocol", ""),
             obj.optString("address", ""),
-            obj.optInt("port", 0)
+            obj.optInt("port", 0),
+            obj.optString("sni", ""),
+            obj.optString("network", "")
         )
         if (key != null && !seenEndpoint.add(obj.optString("url", "") + "|" + key)) continue
         survivors.add(obj)
@@ -52,11 +54,19 @@ internal fun nameKey(obj: JSONObject): String {
     return obj.optString("url", "") + "|$protoFamily::$name"
 }
 
-internal fun endpointKey(protocol: String, address: String, port: Int): String? {
+/**
+ * Endpoint identity: address, port, protocol family, TLS server name and transport.
+ * The bridges multiplex several servers on one address:port and tell them apart by SNI
+ * (e.g. 109.248.59.122:443 serves NL XHTTP `ya.ru`, NL REALITY `vk.com` and US XHTTP
+ * `www.microsoft.com`), so address:port alone would merge different servers into one.
+ */
+internal fun endpointKey(protocol: String, address: String, port: Int, sni: String, network: String): String? {
     val addr = address.trim()
     val proto = protocol.uppercase().filter { it.isLetterOrDigit() }
     if (addr.isBlank() || port <= 0) return null
-    return "$addr:$port:$proto"
+    val serverName = sni.trim().lowercase()
+    val transport = network.trim().lowercase().ifBlank { "tcp" }
+    return "$addr:$port:$proto:$serverName:$transport"
 }
 
 /**
@@ -65,10 +75,12 @@ internal fun endpointKey(protocol: String, address: String, port: Int): String? 
  * id/IP) as the same server, so a deletion has to match on the same set of keys —
  * otherwise the deleted server simply reappears once the subscription rotates its IP.
  */
-internal fun hideKeysForParts(id: String, name: String, protocol: String, address: String, port: Int): List<String> {
+internal fun hideKeysForParts(
+    id: String, name: String, protocol: String, address: String, port: Int, sni: String, network: String
+): List<String> {
     val keys = mutableListOf<String>()
     if (id.isNotBlank()) keys.add("id:$id")
-    endpointKey(protocol, address, port)?.let { keys.add("ep:$it") }
+    endpointKey(protocol, address, port, sni, network)?.let { keys.add("ep:$it") }
     val norm = name.uppercase().trim().filter { it.isLetterOrDigit() || it == ' ' }.trim()
     if (norm.isNotBlank()) {
         keys.add("nm:${protocol.uppercase().substringBefore('+').trim()}::$norm")
@@ -77,11 +89,11 @@ internal fun hideKeysForParts(id: String, name: String, protocol: String, addres
 }
 
 internal fun hideKeysFor(s: Server): List<String> =
-    hideKeysForParts(s.id, s.name, s.protocol, s.address, s.port)
+    hideKeysForParts(s.id, s.name, s.protocol, s.address, s.port, s.subSni, s.subNetwork)
 
 internal fun Server.sameEndpointAs(other: Server): Boolean {
-    return endpointKey(protocol, address, port) != null &&
-        endpointKey(protocol, address, port) == endpointKey(other.protocol, other.address, other.port)
+    val mine = endpointKey(protocol, address, port, subSni, subNetwork) ?: return false
+    return mine == endpointKey(other.protocol, other.address, other.port, other.subSni, other.subNetwork)
 }
 
 internal fun Server.sameNamedAs(other: Server): Boolean {

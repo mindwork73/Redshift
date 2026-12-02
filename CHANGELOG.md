@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### 0.3.27 (2026-12-01)
+- Fix: servers that share a bridge address (same address:port, different SNI — e.g. NL REALITY,
+  US XHTTP) were merged into one on import, so new subscription servers never appeared.
+  Server identity now includes SNI and transport.
+- Servers tab: sections "Subscription" (in the subscription's own order, "⚡ Auto" first as in Happ),
+  "Amnezia", "Whitelists", "Other". Sort by ping keeps "⚡ Auto" on top.
+
 ### 0.3.26 (2026-11-30)
 - Fix: 0.3.25 crashed on start (WorkManager database was stripped by R8). Room 2.7 is pinned again
   and its database constructor is kept explicitly.

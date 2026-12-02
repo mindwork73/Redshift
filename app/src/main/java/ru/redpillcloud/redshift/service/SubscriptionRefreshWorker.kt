@@ -50,7 +50,9 @@ object SubscriptionRefresher {
                 val key = endpointKey(
                     obj.optString("protocol", ""),
                     obj.optString("address", ""),
-                    obj.optInt("port", 0)
+                    obj.optInt("port", 0),
+                    obj.optString("sni", ""),
+                    obj.optString("network", "")
                 )
                 if (key != null && !seen.add(obj.optString("url", "") + "|" + key)) continue
                 serversJson.put(obj)
@@ -58,11 +60,14 @@ object SubscriptionRefresher {
         }
 
         for (server in result.servers) {
-            val key = endpointKey(server.protocol, server.address, server.port)
+            val key = endpointKey(server.protocol, server.address, server.port, server.sni, server.network)
             if (key != null && !seen.add(url + "|" + key)) continue
             val candidate = JSONObject().put("url", url).put("name", server.name).put("protocol", server.protocol)
             val old = previous.firstOrNull { item ->
-                (key != null && endpointKey(item.optString("protocol"), item.optString("address"), item.optInt("port")) == key) ||
+                (key != null && endpointKey(
+                    item.optString("protocol"), item.optString("address"), item.optInt("port"),
+                    item.optString("sni"), item.optString("network")
+                ) == key) ||
                     nameKey(item) == nameKey(candidate)
             }
             serversJson.put(server.toCacheJson(url, cacheId = old?.optString("id")?.takeIf { it.isNotBlank() } ?: server.id))

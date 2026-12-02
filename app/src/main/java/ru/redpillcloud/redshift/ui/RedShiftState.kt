@@ -300,13 +300,15 @@ private fun loadCachedServers() {
     }
 
     /** True when the server matches any identity key stored in [hiddenServers]. */
-    private fun isHiddenParts(id: String, name: String, protocol: String, address: String, port: Int): Boolean {
+    private fun isHiddenParts(
+        id: String, name: String, protocol: String, address: String, port: Int, sni: String, network: String
+    ): Boolean {
         if (hiddenServers.isEmpty()) return false
-        return hideKeysForParts(id, name, protocol, address, port).any { it in hiddenServers }
+        return hideKeysForParts(id, name, protocol, address, port, sni, network).any { it in hiddenServers }
     }
 
     private fun isHiddenServer(candidate: Server): Boolean =
-        isHiddenParts(candidate.id, candidate.name, candidate.protocol, candidate.address, candidate.port)
+        isHiddenParts(candidate.id, candidate.name, candidate.protocol, candidate.address, candidate.port, candidate.subSni, candidate.subNetwork)
 
     private fun loadFromSettings() {
         val store = settingsStore ?: return
@@ -615,7 +617,7 @@ private fun loadCachedServers() {
             // Skip servers the user deleted earlier, so a subscription refresh does not
             // resurrect them (they are keyed by id / endpoint / logical name).
             if (isHiddenServer(candidate)) {
-                debugLog("hidden-skip name='${candidate.name}' addr=${candidate.address}:${candidate.port} keys=${hideKeysForParts(candidate.id, candidate.name, candidate.protocol, candidate.address, candidate.port)}")
+                debugLog("hidden-skip name='${candidate.name}' addr=${candidate.address}:${candidate.port} keys=${hideKeysFor(candidate)}")
                 continue
             }
             // Dedupe by id, endpoint and logical name: the whitelist subscription
@@ -1306,8 +1308,8 @@ private fun loadCachedServers() {
             counts[server.name] = count + 1
             val displayName = if (count > 0) "${server.name} (${deriveRegionFromAddress(server.address)})" else server.name
             val displayId = if (count > 0) "${server.id}_$count" else server.id
-            hideKeysForParts(server.id, server.name, server.protocol, server.address, server.port) +
-                hideKeysForParts(displayId, displayName, server.protocol, server.address, server.port)
+            hideKeysForParts(server.id, server.name, server.protocol, server.address, server.port, server.sni, server.network) +
+                hideKeysForParts(displayId, displayName, server.protocol, server.address, server.port, server.sni, server.network)
         }.toSet()
     }
 
@@ -1540,7 +1542,8 @@ if (isSingleCustomLink) {
                     if (obj.optString("url") == subUrl) continue
                     if (hideKeysForParts(
                             obj.optString("id", ""), obj.optString("name", ""), obj.optString("protocol", ""),
-                            obj.optString("address", ""), obj.optInt("port", 0)
+                            obj.optString("address", ""), obj.optInt("port", 0),
+                            obj.optString("sni", ""), obj.optString("network", "")
                         ).any { it in hidden }
                     ) {
                         continue
@@ -1548,7 +1551,9 @@ if (isSingleCustomLink) {
                     val key = endpointKey(
                         obj.optString("protocol", ""),
                         obj.optString("address", ""),
-                        obj.optInt("port", 0)
+                        obj.optInt("port", 0),
+                        obj.optString("sni", ""),
+                        obj.optString("network", "")
                     )
                     if (key != null && !seen.add(obj.optString("url", "") + "|" + key)) {
                         continue
@@ -1557,8 +1562,8 @@ if (isSingleCustomLink) {
                 }
             }
             for (s in serverList) {
-                if (hideKeysForParts(s.id, s.name, s.protocol, s.address, s.port).any { it in hidden }) continue
-                val key = endpointKey(s.protocol, s.address, s.port)
+                if (hideKeysForParts(s.id, s.name, s.protocol, s.address, s.port, s.sni, s.network).any { it in hidden }) continue
+                val key = endpointKey(s.protocol, s.address, s.port, s.sni, s.network)
                 if (key != null && !seen.add(subUrl + "|" + key)) continue
                 serversJson.put(s.toCacheJson(subUrl))
             }

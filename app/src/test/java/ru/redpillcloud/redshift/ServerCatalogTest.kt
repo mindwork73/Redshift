@@ -47,9 +47,26 @@ class ServerCatalogTest {
 
     @Test
     fun endpointKeyNeedsAddressAndPortAndNormalisesProtocol() {
-        assertEquals("1.2.3.4:443:VLESSREALITY", endpointKey("vless+reality", " 1.2.3.4 ", 443))
-        assertNull(endpointKey("VLESS", "", 443))
-        assertNull(endpointKey("VLESS", "1.2.3.4", 0))
+        assertEquals("1.2.3.4:443:VLESSREALITY:ya.ru:xhttp", endpointKey("vless+reality", " 1.2.3.4 ", 443, "Ya.Ru", "xhttp"))
+        assertEquals("1.2.3.4:443:TROJAN::tcp", endpointKey("trojan", "1.2.3.4", 443, "", ""))
+        assertNull(endpointKey("VLESS", "", 443, "", ""))
+        assertNull(endpointKey("VLESS", "1.2.3.4", 0, "", ""))
+    }
+
+    @Test
+    fun serversSharingABridgeAddressButNotTheSniStayDistinct() {
+        // Bridge-1 serves NL XHTTP (ya.ru), NL REALITY (vk.com) and US XHTTP (www.microsoft.com)
+        // on the same 109.248.59.122:443. Before the fix only the first one survived an import.
+        val nl = server("nl", name = "NL Основной 2", address = "109.248.59.122").copy(subSni = "ya.ru", subNetwork = "xhttp")
+        val stealth = server("st", name = "NL Стелс 2", address = "109.248.59.122").copy(subSni = "vk.com", subNetwork = "tcp")
+        val us = server("us", name = "США XHTTP", address = "109.248.59.122").copy(subSni = "www.microsoft.com", subNetwork = "xhttp")
+        assertFalse(nl.sameEndpointAs(stealth))
+        assertFalse(nl.sameEndpointAs(us))
+        assertTrue(nl.sameEndpointAs(nl.copy(id = "rotated")))
+
+        val arr = JSONArray()
+        listOf(nl, stealth, us).forEach { arr.put(it.toSubServer().toCacheJson("https://sub")) }
+        assertEquals(3, dedupeServerArray(arr).length())
     }
 
     @Test
