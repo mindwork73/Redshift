@@ -36,5 +36,7 @@ data class Server(
     val subPath: String = "",
     val subHost: String = "",
     val subExtra: String = "",
-    val subAlpn: String = ""
+    val subAlpn: String = "",
+    val subObfs: String = "",
+    val subObfsPassword: String = ""
 )

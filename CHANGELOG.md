@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### 0.3.31 (2026-12-03)
+- Hysteria2: Salamander obfuscation (`obfs`, `obfs-password`) from the link now reaches the core;
+  "Нидерланды · Турбо Обход" could not connect without it.
+- Bundled GeoIP databases are refreshed after an app update (they were copied only once).
+- The core's panic log (`native_stderr.log`) is excluded from Android backup and device transfer.
+
 ### 0.3.30 (2026-12-02)
 - Revert the 0.3.28 XHTTP change (Host in the transport "host" option, explicit mode): a user's app
   crashed when connecting to "Нидерланды · Основной" (XHTTP). XHTTP config is back to 0.3.26, where it worked.

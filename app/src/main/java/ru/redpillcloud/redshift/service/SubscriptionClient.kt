@@ -37,7 +37,9 @@ data class SubServer(
     val path: String = "",
     val host: String = "",
     val extra: String = "",
-    val alpn: String = ""
+    val alpn: String = "",
+    val obfs: String = "",
+    val obfsPassword: String = ""
 )
 
 data class SubscriptionResult(
@@ -551,6 +553,9 @@ class SubscriptionClient(
         } catch (_: Exception) { null }
     }
 
+    private fun decodeParam(value: String): String =
+        try { java.net.URLDecoder.decode(value, "UTF-8") } catch (_: Exception) { value }
+
     private fun parseHysteriaUri(uri: String, name: String, flag: String, index: Int): SubServer {
         val cleanUri = uri.replace("hysteria2://", "").replace("hy2://", "")
         val authPart = cleanUri.substringBefore("@")
@@ -571,7 +576,9 @@ class SubscriptionClient(
             flag = flag,
             password = authPart,
             sni = params["sni"] ?: host,
-            alpn = params["alpn"] ?: ""
+            alpn = params["alpn"] ?: "",
+            obfs = params["obfs"].orEmpty().lowercase(),
+            obfsPassword = decodeParam(params["obfs-password"].orEmpty())
         )
     }
 

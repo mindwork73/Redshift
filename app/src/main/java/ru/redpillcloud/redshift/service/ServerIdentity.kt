@@ -134,7 +134,9 @@ internal fun serverFromCacheObject(obj: JSONObject): Server {
         subPath = obj.optString("path", ""),
         subHost = obj.optString("host", ""),
         subExtra = obj.optString("extra", ""),
-        subAlpn = obj.optString("alpn", "")
+        subAlpn = obj.optString("alpn", ""),
+        subObfs = obj.optString("obfs", ""),
+        subObfsPassword = obj.optString("obfsPassword", "")
     )
 }
 
@@ -166,7 +168,9 @@ internal fun Server.toSubServer(): SubServer {
         path = subPath,
         host = subHost,
         extra = subExtra,
-        alpn = subAlpn
+        alpn = subAlpn,
+        obfs = subObfs,
+        obfsPassword = subObfsPassword
     )
 }
 
@@ -200,5 +204,7 @@ internal fun SubServer.toCacheJson(subscriptionUrl: String, cacheId: String = id
         put("host", host)
         put("extra", extra)
         put("alpn", alpn)
+        put("obfs", obfs)
+        put("obfsPassword", obfsPassword)
         put("url", subscriptionUrl)
     }

@@ -413,6 +413,13 @@ class SingBoxConfigGenerator {
             put("password", s.password)
             put("up_mbps", optsUpMbps(s))
             put("down_mbps", optsDownMbps(s))
+            // Salamander is the only obfuscation type the Hysteria2 core supports.
+            if (s.obfs == "salamander" && s.obfsPassword.isNotEmpty()) {
+                put("obfs", JSONObject().apply {
+                    put("type", "salamander")
+                    put("password", s.obfsPassword)
+                })
+            }
             put("tls", JSONObject().apply {
                 put("enabled", true)
                 put("server_name", s.sni.ifEmpty { s.address })

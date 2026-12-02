@@ -5,11 +5,13 @@
         <exclude domain="file" path="singbox/" />
         <exclude domain="file" path="crashes/" />
         <exclude domain="file" path="redshift_debug.log" />
+        <exclude domain="file" path="native_stderr.log" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="datastore/" />
         <exclude domain="file" path="singbox/" />
         <exclude domain="file" path="crashes/" />
         <exclude domain="file" path="redshift_debug.log" />
+        <exclude domain="file" path="native_stderr.log" />
     </device-transfer>
 </data-extraction-rules>

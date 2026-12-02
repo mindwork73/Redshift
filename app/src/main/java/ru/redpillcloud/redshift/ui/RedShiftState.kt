@@ -612,7 +612,9 @@ private fun loadCachedServers() {
                 subPath = sub.path,
                 subHost = sub.host,
                 subExtra = sub.extra,
-                subAlpn = sub.alpn
+                subAlpn = sub.alpn,
+                subObfs = sub.obfs,
+                subObfsPassword = sub.obfsPassword
             )
             // Skip servers the user deleted earlier, so a subscription refresh does not
             // resurrect them (they are keyed by id / endpoint / logical name).
@@ -974,18 +976,13 @@ private fun loadCachedServers() {
         val sub = server.toSubServer()
         val ctx = appContext
         val filesDir = ctx?.filesDir?.absolutePath ?: ""
-        try {
-            if (ctx != null && filesDir.isNotEmpty()) {
+        if (ctx != null && filesDir.isNotEmpty()) {
+            withContext(Dispatchers.IO) {
                 for (assetName in arrayOf("geoip-ru.srs", "geoip-cn.srs")) {
-                    val srsFile = java.io.File(filesDir, assetName)
-                    if (!srsFile.exists()) {
-                        ctx.assets.open(assetName).use { input ->
-                            srsFile.outputStream().use { output -> input.copyTo(output) }
-                        }
-                    }
+                    syncBundledFile(java.io.File(filesDir, assetName)) { ctx.assets.open(assetName) }
                 }
             }
-        } catch (_: Exception) {}
+        }
         debugLog("generating config for ${server.name}...")
         // Domain split only makes sense when the user selected the
         // "Domains" mode and the toggle is on. In "Apps" mode the TUN
