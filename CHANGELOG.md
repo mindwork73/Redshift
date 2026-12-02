@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### 0.3.29 (2026-12-02)
+- VPN notification shows live traffic: "↓ download speed · ↑ upload speed · total", refreshed every
+  2 s while connected and the screen is on (no updates with the screen off or when unchanged).
+
 ### 0.3.28 (2026-12-02)
 - Fix: XHTTP servers ("🇺🇸 США · XHTTP") did not connect: the Host was put into the header map,
   which Go's HTTP client ignores, so the bridge IP was sent as Host. It now goes into the XHTTP

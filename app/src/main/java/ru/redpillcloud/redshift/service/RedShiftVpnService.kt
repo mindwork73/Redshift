@@ -153,6 +153,9 @@ class RedShiftVpnService : VpnService() {
         /** How long an always-on start waits for the cached server list to load. */
         private const val ALWAYS_ON_WAIT_MS = 15_000L
 
+        /** How often the VPN notification refreshes its traffic line. */
+        private const val TRAFFIC_NOTIFICATION_INTERVAL_MS = 2_000L
+
         private val SPLIT_ALWAYS_ALLOWED = listOf(
             "com.google.android.gms",
             "com.android.vending",
@@ -211,7 +214,7 @@ class RedShiftVpnService : VpnService() {
      * When the user disabled notifications in settings we still must post one for
      * the foreground service to survive, so it just switches to a silent channel.
      */
-    private fun buildVpnNotification(label: String, show: Boolean): Notification {
+    private fun buildVpnNotification(label: String, show: Boolean, traffic: String? = null): Notification {
         val silent = !show
         val channelId = "redshift_vpn"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -225,7 +228,8 @@ class RedShiftVpnService : VpnService() {
             channel.description = "Active VPN connection indicator"
             nm.createNotificationChannel(channel)
         }
-        val text = if (label.isBlank()) "VPN active" else "VPN · $label"
+        val title = if (label.isBlank()) "RedShift VPN" else "RedShift VPN · $label"
+        val text = traffic ?: if (label.isBlank()) "VPN active" else "VPN · $label"
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(this, channelId)
         } else {
@@ -233,14 +237,53 @@ class RedShiftVpnService : VpnService() {
             Notification.Builder(this)
         }
         return builder
-            .setContentTitle("RedShift VPN")
+            .setContentTitle(if (traffic != null) title else "RedShift VPN")
             .setContentText(text)
+            .setWhen(notificationSince)
+            .setShowWhen(true)
             .setSmallIcon(ru.redpillcloud.redshift.R.drawable.ic_redshift_tile)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(ShadeControls.openAppIntent(this))
             .addAction(ShadeControls.disconnectAction(this))
             .build()
+    }
+
+    private var notificationSince = System.currentTimeMillis()
+    private var trafficNotificationJob: Job? = null
+
+    /**
+     * Live traffic in the VPN notification: "↓ 1,2 MB/s · ↑ 85 KB/s · 350 MB", every
+     * [TRAFFIC_NOTIFICATION_INTERVAL_MS] while connected. The numbers are the ones the home
+     * screen shows (sing-box Clash API). Skipped while the screen is off (nobody sees the
+     * shade, no wake-ups for nothing) and when the text did not change.
+     */
+    private fun startTrafficNotification(label: String, show: Boolean) {
+        stopTrafficNotification()
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val power = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+        trafficNotificationJob = scope.launch {
+            var lastText: String? = null
+            while (true) {
+                delay(TRAFFIC_NOTIFICATION_INTERVAL_MS)
+                val state = ru.redpillcloud.redshift.ui.RedShiftState
+                if (state.connectionState != ru.redpillcloud.redshift.model.ConnectionState.CONNECTED) continue
+                if (!power.isInteractive) continue
+                val text = "↓ " + ru.redpillcloud.redshift.ui.formatSpeedLabel(state.downloadSpeed) +
+                    " · ↑ " + ru.redpillcloud.redshift.ui.formatSpeedLabel(state.uploadSpeed) +
+                    " · " + ru.redpillcloud.redshift.ui.formatTraffic(state.totalDataUsedMb)
+                if (text == lastText) continue
+                lastText = text
+                try {
+                    nm.notify(1, buildVpnNotification(label, show, text))
+                } catch (_: Exception) {}
+            }
+        }
+    }
+
+    private fun stopTrafficNotification() {
+        trafficNotificationJob?.cancel()
+        trafficNotificationJob = null
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -265,7 +308,9 @@ class RedShiftVpnService : VpnService() {
                 // Everything below (WebRTC room join + Builder.establish(), which alone can
                 // take ~10s on some OEM builds) runs off the main thread — blocking here
                 // froze the whole UI and got the process ANR-killed on protocol switches.
+                notificationSince = System.currentTimeMillis()
                 startForeground(1, buildVpnNotification(label, showNotifications))
+                startTrafficNotification(label, showNotifications)
                 acquireVpnWakeLock()
                 registerNetworkCallback()
 
@@ -303,6 +348,7 @@ class RedShiftVpnService : VpnService() {
             SERVICE_INTERFACE -> startAlwaysOn()
             null -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && isAlwaysOn) startAlwaysOn()
             ACTION_DISCONNECT -> {
+                stopTrafficNotification()
                 recoveryOlcrtcUri = null
                 connectGen.incrementAndGet()
                 stopOlcrtcRuntime()
@@ -441,6 +487,7 @@ class RedShiftVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        stopTrafficNotification()
         recoveryOlcrtcUri = null
         if (activeService === this) activeService = null
         releaseVpnWakeLock()
