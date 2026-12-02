@@ -46,7 +46,10 @@ object LocalizationState {
             AppLanguage.DE, AppLanguage.FR, AppLanguage.RU, AppLanguage.UK, AppLanguage.KK -> "#,##0.0"
             else -> "#,##0.0"
         }
-        val df = DecimalFormat(pattern)
+        // Format with fixed US symbols first and localise below. With the device locale the
+        // number already came out as "0,0" on Russian phones, and the replacements below then
+        // turned it into "0 0".
+        val df = DecimalFormat(pattern, java.text.DecimalFormatSymbols(Locale.US))
         val formatted = df.format(speed)
         return when (currentLanguage) {
             AppLanguage.DE, AppLanguage.FR -> formatted.replace('.', ',')
