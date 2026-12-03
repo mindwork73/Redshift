@@ -299,6 +299,42 @@ private fun loadCachedServers() {
         }
     }
 
+    /**
+     * Shows a refreshed cache while a session is live. The active server keeps its own row
+     * (id, endpoint, credentials), so the tunnel and the selection stay untouched; it picks
+     * up the new data on the regular reconcile after disconnecting.
+     */
+    internal fun applyCacheWhileConnected(json: String, hidden: Set<String>): Boolean {
+        if (json.isBlank() || connectionState != ConnectionState.CONNECTED || isImporting) return false
+        return try {
+            val arr = dedupeServerArray(org.json.JSONArray(json))
+            val active = getSelectedServer()
+            val old = servers.toList()
+            val updated = mutableListOf<Server>()
+            for (i in 0 until arr.length()) {
+                val candidate = serverFromCacheObject(arr.getJSONObject(i))
+                if (hideKeysFor(candidate).any { it in hidden }) continue
+                if (updated.any { it.id == candidate.id || (it.subscriptionUrl == candidate.subscriptionUrl && (it.sameEndpointAs(candidate) || it.sameNamedAs(candidate))) }) continue
+                val known = old.firstOrNull { it.id == candidate.id }
+                updated.add(if (known != null) candidate.copy(latency = known.latency) else candidate)
+            }
+            if (updated.isEmpty()) return false
+            if (active != null) {
+                val same = updated.filter { it.subscriptionUrl == active.subscriptionUrl }
+                val match = updated.firstOrNull { it.id == active.id }
+                    ?: same.firstOrNull { it.sameEndpointAs(active) }
+                    ?: same.firstOrNull { it.sameNamedAs(active) }
+                if (match != null) updated[updated.indexOf(match)] = active else updated.add(active)
+            }
+            servers.clear()
+            servers.addAll(updated)
+            true
+        } catch (e: org.json.JSONException) {
+            debugLog("live cache apply failed: ${e.javaClass.simpleName}")
+            false
+        }
+    }
+
     /** True when the server matches any identity key stored in [hiddenServers]. */
     private fun isHiddenParts(
         id: String, name: String, protocol: String, address: String, port: Int, sni: String, network: String
@@ -1251,10 +1287,12 @@ private fun loadCachedServers() {
                 if (successes > 0 && connectionState == ConnectionState.DISCONNECTED) {
                     reconcileCachedServers(store.cachedServersJson.first(), store.hiddenServers.first())
                 }
+                val shownLive = successes > 0 && connectionState == ConnectionState.CONNECTED &&
+                    applyCacheWhileConnected(store.cachedServersJson.first(), store.hiddenServers.first())
                 subscriptionRefreshMessage = when {
                     successes == 0 -> t("subscription_refresh_failed")
                     successes < urls.size -> t("subscription_refresh_partial")
-                    connectionState != ConnectionState.DISCONNECTED -> t("subscription_refresh_connected")
+                    connectionState != ConnectionState.DISCONNECTED && !shownLive -> t("subscription_refresh_connected")
                     else -> t("subscription_refresh_success")
                 }
             } catch (e: CancellationException) {
