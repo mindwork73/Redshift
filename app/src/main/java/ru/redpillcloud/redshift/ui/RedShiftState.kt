@@ -206,6 +206,31 @@ object RedShiftState {
     }
 
     /**
+     * State of "Send report to support": null = idle, "sending", "sent:<id>", "too_many",
+     * "failed". On failure the share sheet opens instead, so the report is never lost.
+     */
+    var reportStatus by mutableStateOf<String?>(null)
+        private set
+
+    fun sendDiagnosticReport(context: Context) {
+        if (reportStatus == "sending") return
+        reportStatus = "sending"
+        val token = (listOf(subscriptionUrl) + subscriptionUrls)
+            .firstNotNullOfOrNull { RedPillApiClient.subTokenFromUrl(it) }
+        scope.launch {
+            val result = ru.redpillcloud.redshift.service.DiagnosticExporter.upload(context, apiBaseUrl, token)
+            reportStatus = when (result) {
+                is ru.redpillcloud.redshift.service.DiagnosticExporter.UploadResult.Sent -> "sent:${result.id}"
+                ru.redpillcloud.redshift.service.DiagnosticExporter.UploadResult.TooMany -> "too_many"
+                ru.redpillcloud.redshift.service.DiagnosticExporter.UploadResult.Failed -> {
+                    ru.redpillcloud.redshift.service.DiagnosticExporter.share(context)
+                    "failed"
+                }
+            }
+        }
+    }
+
+    /**
      * Checks GitHub Releases for a newer app version and exposes the result via
      * [availableUpdate]. The UI surfaces a dialog whenever it is non-null.
      */
@@ -494,8 +519,10 @@ private fun loadCachedServers() {
             // map simply stays empty and the choice falls back to ping only.
             val loadDeferred = async { apiClient.getLoad() }
             for (server in snapshot) {
-                val index = servers.indexOfFirst { it.id == server.id }
-                if (index < 0) continue
+                // This runs off the main thread while an import may rebuild the list. Iterating the
+                // live SnapshotStateList would throw ConcurrentModificationException and kill the
+                // app, so look at an immutable copy.
+                if (servers.toList().none { it.id == server.id }) continue
                 // UDP-only protocols (Hysteria, AmneziaWG) have no TCP listener, so a
                 // SOCKS CONNECT through the tunnel would fail. While connected the app's
                 // sockets bypass the TUN (own package is disallowed), so ICMP still
@@ -522,7 +549,7 @@ private fun loadCachedServers() {
             }
             debugLog("load scores=$score")
             if (autoSelectBestServer && connectionState != ConnectionState.CONNECTED) {
-                val best = pickAutoServer(servers.filter { it.latency > 0 })
+                val best = pickAutoServer(servers.toList().filter { it.latency > 0 })
                 if (best != null) {
                     kotlinx.coroutines.withContext(Dispatchers.Main) {
                         // Do not steal an in-progress user selection while connecting.

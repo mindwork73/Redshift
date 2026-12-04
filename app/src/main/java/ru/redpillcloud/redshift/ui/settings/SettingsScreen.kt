@@ -401,12 +401,21 @@ fun SettingsScreen(onOpenSplitApps: () -> Unit = {}) {
             // Same bundle as tapping the version row, but stated outright: a support
             // request is almost always "here is what my device did", so the export must
             // be findable without knowing the version row is tappable.
+            // One tap sends the masked bundle straight to support (the user only has to
+            // tell support the report number). If the upload fails, the share sheet opens.
+            val report = RedShiftState.reportStatus
             ListItem(
-                title = t("share_log"),
-                subtitle = t("share_log_hint"),
+                title = t("send_report"),
+                subtitle = when {
+                    report == "sending" -> t("send_report_sending")
+                    report?.startsWith("sent:") == true -> t("send_report_sent").replace("{id}", report.removePrefix("sent:"))
+                    report == "too_many" -> t("send_report_too_many")
+                    report == "failed" -> t("send_report_failed")
+                    else -> t("send_report_hint")
+                },
                 leadingIcon = AppIcons.Share,
                 showDivider = true,
-                onClick = { ru.redpillcloud.redshift.service.DiagnosticExporter.share(screenContext) }
+                onClick = { RedShiftState.sendDiagnosticReport(screenContext) }
             )
             ListItem(
                 title = t("support"),

@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import androidx.core.content.FileProvider
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import ru.redpillcloud.redshift.BuildConfig
 import java.io.File
 import java.text.SimpleDateFormat
@@ -192,6 +194,56 @@ object DiagnosticExporter {
             w.write("(read failed: ${e.message})\n")
         }
     }
+
+    sealed class UploadResult {
+        data class Sent(val id: String) : UploadResult()
+        object TooMany : UploadResult()
+        object Failed : UploadResult()
+    }
+
+    private const val MAX_UPLOAD_BYTES = 380_000
+
+    /**
+     * Builds the bundle and sends it to the RedPill API, which forwards it to the support chat.
+     * The text is the same allowlisted, masked summary the share sheet gets. The subscription
+     * token (if any) only tells support whose report it is.
+     */
+    suspend fun upload(context: Context, baseUrl: String, subToken: String?): UploadResult =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val file = build(context) ?: return@withContext UploadResult.Failed
+            try {
+                var bytes = file.readBytes()
+                // Keep the end of the bundle: the newest log lines and crash info matter most.
+                if (bytes.size > MAX_UPLOAD_BYTES) {
+                    val head = bytes.copyOfRange(0, 4_000)
+                    val tail = bytes.copyOfRange(bytes.size - (MAX_UPLOAD_BYTES - 4_100), bytes.size)
+                    bytes = head + "\n… cut for upload …\n".toByteArray() + tail
+                }
+                val client = okhttp3.OkHttpClient.Builder()
+                    .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+                    .writeTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+                    .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+                    .build()
+                val body = bytes.toRequestBody("text/plain; charset=utf-8".toMediaType())
+                val req = okhttp3.Request.Builder()
+                    .url(baseUrl.trimEnd('/') + "/api/v1/diag")
+                    .post(body)
+                    .apply { if (!subToken.isNullOrBlank()) header("X-Sub-Token", subToken) }
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    when {
+                        resp.code == 429 -> UploadResult.TooMany
+                        !resp.isSuccessful -> UploadResult.Failed
+                        else -> {
+                            val id = org.json.JSONObject(resp.body?.string().orEmpty()).optString("id")
+                            if (id.isBlank()) UploadResult.Failed else UploadResult.Sent(id)
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                UploadResult.Failed
+            }
+        }
 
     /** Builds the bundle and opens the share sheet. Returns false when there was nothing to share. */
     fun share(context: Context): Boolean {

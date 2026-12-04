@@ -201,6 +201,24 @@ object UiText {
             "en" to "Tap to share the log",
             "ru" to "Нажмите, чтобы отправить лог"
         ),
+        "send_report" to mapOf("en" to "Send report to support", "ru" to "Отправить отчёт в поддержку"),
+        "send_report_hint" to mapOf(
+            "en" to "Logs without keys or passwords go straight to support",
+            "ru" to "Логи без ключей и паролей уйдут сразу в поддержку"
+        ),
+        "send_report_sending" to mapOf("en" to "Sending…", "ru" to "Отправляем…"),
+        "send_report_sent" to mapOf(
+            "en" to "Sent, report #{id}. Tell support this number",
+            "ru" to "Отправлено, отчёт №{id}. Напишите этот номер в поддержку"
+        ),
+        "send_report_too_many" to mapOf(
+            "en" to "Too many reports, try again in an hour",
+            "ru" to "Слишком много отчётов, попробуйте через час"
+        ),
+        "send_report_failed" to mapOf(
+            "en" to "Could not send, share the file manually",
+            "ru" to "Не удалось отправить, перешлите файл вручную"
+        ),
         "share_log" to mapOf(
             "en" to "Send logs",
             "ru" to "Отправить логи"
