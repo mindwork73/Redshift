@@ -54,4 +54,17 @@ class DiagnosticUploadTest {
         val url = serve(500, "oops")
         assertEquals(UploadResult.Failed, DiagnosticExporter.upload(ApplicationProvider.getApplicationContext(), url, null))
     }
+
+    @Test fun fallsBackToNextRouteWhenFirstIsUnreachable() = runBlocking {
+        val url = serve(200, """{"ok":true,"id":"FA11BK"}""")
+        val dead = java.net.ServerSocket(0).use { "http://127.0.0.1:${it.localPort}" } // closed port
+        val routes = listOf(DiagnosticExporter.Route(dead), DiagnosticExporter.Route(url))
+        assertEquals(UploadResult.Sent("FA11BK"), DiagnosticExporter.upload(ApplicationProvider.getApplicationContext(), routes, null))
+    }
+
+    @Test fun rateLimitStopsTheFallbackLoop() = runBlocking {
+        val url = serve(429, "{}")
+        val routes = listOf(DiagnosticExporter.Route(url), DiagnosticExporter.Route("http://127.0.0.1:1"))
+        assertEquals(UploadResult.TooMany, DiagnosticExporter.upload(ApplicationProvider.getApplicationContext(), routes, null))
+    }
 }

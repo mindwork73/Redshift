@@ -218,7 +218,16 @@ object RedShiftState {
         val token = (listOf(subscriptionUrl) + subscriptionUrls)
             .firstNotNullOfOrNull { RedPillApiClient.subTokenFromUrl(it) }
         scope.launch {
-            val result = ru.redpillcloud.redshift.service.DiagnosticExporter.upload(context, apiBaseUrl, token)
+            val exporter = ru.redpillcloud.redshift.service.DiagnosticExporter
+            // First through the running tunnel (it is the path that works on this network),
+            // then directly to NL, the Russian bridge and EU1.
+            val routes = buildList<ru.redpillcloud.redshift.service.DiagnosticExporter.Route> {
+                if (connectionState == ConnectionState.CONNECTED &&
+                    ru.redpillcloud.redshift.service.RedShiftVpnService.tunReady
+                ) add(ru.redpillcloud.redshift.service.DiagnosticExporter.Route(apiBaseUrl, ru.redpillcloud.redshift.service.SingBoxManager.MIXED_PORT))
+                (listOf(apiBaseUrl) + exporter.FALLBACK_URLS).distinct().forEach { add(ru.redpillcloud.redshift.service.DiagnosticExporter.Route(it)) }
+            }
+            val result = exporter.upload(context, routes, token)
             reportStatus = when (result) {
                 is ru.redpillcloud.redshift.service.DiagnosticExporter.UploadResult.Sent -> "sent:${result.id}"
                 ru.redpillcloud.redshift.service.DiagnosticExporter.UploadResult.TooMany -> "too_many"
