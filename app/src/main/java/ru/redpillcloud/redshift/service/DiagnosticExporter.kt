@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import androidx.core.content.FileProvider
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import ru.redpillcloud.redshift.BuildConfig
 import java.io.File
 import java.text.SimpleDateFormat
@@ -191,6 +193,80 @@ object DiagnosticExporter {
         } catch (e: Exception) {
             w.write("(read failed: ${e.message})\n")
         }
+    }
+
+    sealed class UploadResult {
+        data class Sent(val id: String) : UploadResult()
+        object TooMany : UploadResult()
+        object Failed : UploadResult()
+    }
+
+    private const val MAX_UPLOAD_BYTES = 380_000
+
+    /** Where a report can be sent. [proxyPort] = through the running VPN tunnel. */
+    data class Route(val baseUrl: String, val proxyPort: Int? = null)
+
+    /** Same endpoint behind three different paths into our servers, tried in order. */
+    val FALLBACK_URLS = listOf(
+        "https://api.redpillcloud.ru", // NL directly
+        "https://www.redpillcloud.ru", // Russian bridge (Bridge-1), for networks that cut foreign IPs
+        "https://lk.redpillcloud.ru",  // EU1
+    )
+
+    /**
+     * Builds the bundle and sends it to the RedPill API, which forwards it to the support chat.
+     * The text is the same allowlisted, masked summary the share sheet gets. The subscription
+     * token (if any) only tells support whose report it is. Routes are tried in order until
+     * one answers; a rate-limit answer stops the loop.
+     */
+    suspend fun upload(context: Context, routes: List<Route>, subToken: String?): UploadResult =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val file = build(context) ?: return@withContext UploadResult.Failed
+            var bytes = try { file.readBytes() } catch (e: Exception) { return@withContext UploadResult.Failed }
+            // Keep the end of the bundle: the newest log lines and crash info matter most.
+            if (bytes.size > MAX_UPLOAD_BYTES) {
+                val head = bytes.copyOfRange(0, 4_000)
+                val tail = bytes.copyOfRange(bytes.size - (MAX_UPLOAD_BYTES - 4_100), bytes.size)
+                bytes = head + "\n… cut for upload …\n".toByteArray() + tail
+            }
+            for (route in routes) {
+                val r = post(route, bytes, subToken)
+                if (r != UploadResult.Failed) return@withContext r
+            }
+            UploadResult.Failed
+        }
+
+    suspend fun upload(context: Context, baseUrl: String, subToken: String?): UploadResult =
+        upload(context, listOf(Route(baseUrl)), subToken)
+
+    private fun post(route: Route, bytes: ByteArray, subToken: String?): UploadResult = try {
+        val client = okhttp3.OkHttpClient.Builder()
+            .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+            .writeTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+            .apply {
+                route.proxyPort?.let {
+                    proxy(java.net.Proxy(java.net.Proxy.Type.HTTP, java.net.InetSocketAddress("127.0.0.1", it)))
+                }
+            }
+            .build()
+        val req = okhttp3.Request.Builder()
+            .url(route.baseUrl.trimEnd('/') + "/api/v1/diag")
+            .post(bytes.toRequestBody("text/plain; charset=utf-8".toMediaType()))
+            .apply { if (!subToken.isNullOrBlank()) header("X-Sub-Token", subToken) }
+            .build()
+        client.newCall(req).execute().use { resp ->
+            when {
+                resp.code == 429 -> UploadResult.TooMany
+                !resp.isSuccessful -> UploadResult.Failed
+                else -> {
+                    val id = org.json.JSONObject(resp.body?.string().orEmpty()).optString("id")
+                    if (id.isBlank()) UploadResult.Failed else UploadResult.Sent(id)
+                }
+            }
+        }
+    } catch (e: Exception) {
+        UploadResult.Failed
     }
 
     /** Builds the bundle and opens the share sheet. Returns false when there was nothing to share. */
