@@ -153,16 +153,6 @@ fun ServersScreen() {
             }
         }
 
-        // Shown whenever the user deleted something, so deleted servers can be brought back
-        // even when the visible list is (almost) empty.
-        if (RedShiftState.hiddenServers.isNotEmpty()) {
-            Spacer(Modifier.height(RedSpace.S))
-            GradientButton(
-                text = t("restore_hidden_servers"),
-                onClick = { RedShiftState.restoreHiddenServers() }
-            )
-        }
-
         Spacer(Modifier.height(RedSpace.M))
     }
 
@@ -171,16 +161,27 @@ fun ServersScreen() {
     }
 
     serverToDelete?.let { server ->
+        // A subscription server cannot be deleted alone (the next refresh would bring it back):
+        // the long-press offers to remove the whole subscription. Local imports (Amnezia,
+        // single links) are deleted one by one.
+        val fromSubscription = server.subscriptionUrl.startsWith("http://") ||
+            server.subscriptionUrl.startsWith("https://")
         AlertDialog(
             onDismissRequest = { serverToDelete = null },
-            title = { Text(text = t("delete_server")) },
-            text = { Text(text = "${server.name}\n\n${t("delete_server_confirm")}") },
+            title = { Text(text = t(if (fromSubscription) "delete_subscription" else "delete_server")) },
+            text = {
+                Text(
+                    text = if (fromSubscription) t("delete_subscription_confirm")
+                    else "${server.name}\n\n${t("delete_server_confirm")}"
+                )
+            },
             containerColor = VpnColors.Background,
             titleContentColor = VpnColors.TextPrimary,
             textContentColor = VpnColors.TextSecondary,
             confirmButton = {
                 TextButton(onClick = {
-                    RedShiftState.removeServer(server.id)
+                    if (fromSubscription) RedShiftState.removeSubscription(server.subscriptionUrl)
+                    else RedShiftState.removeServer(server.id)
                     serverToDelete = null
                 }) {
                     Text(text = t("delete"), color = VpnColors.Danger)

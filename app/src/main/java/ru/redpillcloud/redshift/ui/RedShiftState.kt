@@ -478,8 +478,7 @@ private fun loadCachedServers() {
             store.routingMode.collect { raw ->
                 routingMode = when (raw.lowercase()) {
                     "global" -> RoutingMode.GLOBAL
-                    "direct" -> RoutingMode.DIRECT
-                    else -> RoutingMode.RULE
+                    else -> RoutingMode.RULE // "direct" was removed in 0.3.34
                 }
             }
         }
@@ -494,6 +493,17 @@ private fun loadCachedServers() {
         }
         scope.launch {
             store.hiddenServers.collect { hiddenServers = it }
+        }
+        scope.launch {
+            // 0.3.34: per-server deletion for subscriptions and the "restore" button are gone.
+            // Servers hidden by older versions would otherwise stay hidden forever.
+            if (store.hiddenServers.first().isNotEmpty()) {
+                debugLog("migration: clearing hidden servers")
+                store.setHiddenServers(emptySet())
+                hiddenServers = emptySet()
+                kotlinx.coroutines.delay(3_000) // let subscription URLs load first
+                refreshSubscriptions()
+            }
         }
     }
 
@@ -726,8 +736,8 @@ private fun loadCachedServers() {
         val victim = servers.find { it.id == serverId }
         debugLog("remove id=$serverId name='${victim?.name ?: "-"}' wasActive=$wasActive state=$connectionState")
         victim?.let { server ->
-            // Subscription entries need an exclusion because the publisher can send them again.
-            if (server.subscriptionUrl.startsWith("http://") || server.subscriptionUrl.startsWith("https://")) hideServer(server)
+            // Subscription servers are not deleted one by one any more (the whole subscription
+            // is removed instead, see removeSubscription); only local imports reach here.
             scope.launch { settingsStore?.removeCachedServer(server.id, server.subExtra) }
         }
         servers.removeAll { it.id == serverId }
@@ -1341,8 +1351,10 @@ private fun loadCachedServers() {
         }
     }
 
-    fun removeCurrentSubscription() {
-        val url = subscriptionUrl
+    fun removeCurrentSubscription() = removeSubscription(subscriptionUrl)
+
+    /** Removes a subscription with all its servers (long-press on any of its servers). */
+    fun removeSubscription(url: String) {
         val store = settingsStore ?: return
         if (url.isBlank() || isImporting || isRefreshingSubscriptions) return
         scope.launch {

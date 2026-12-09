@@ -136,13 +136,6 @@ fun SettingsScreen(onOpenSplitApps: () -> Unit = {}) {
                 leadingIcon = AppIcons.Refresh,
                 showDivider = true
             )
-            ToggleRow(
-                title = t("notifications"),
-                checked = RedShiftState.vpnNotification,
-                onCheckedChange = { RedShiftState.vpnNotification = it },
-                leadingIcon = AppIcons.Notifications,
-                showDivider = true
-            )
             // Kill switch is the system Always-on VPN with "Block connections without VPN":
             // Android itself drops traffic while the tunnel is down, so it cannot be bypassed
             // by a crash of the app. This row opens the system VPN screen where it is enabled.
@@ -178,7 +171,7 @@ fun SettingsScreen(onOpenSplitApps: () -> Unit = {}) {
             )
             Spacer(Modifier.height(RedSpace.S))
             SegmentedControl(
-                options = listOf(RoutingMode.GLOBAL, RoutingMode.RULE, RoutingMode.DIRECT),
+                options = listOf(RoutingMode.GLOBAL, RoutingMode.RULE),
                 selected = RedShiftState.routingMode,
                 onSelect = { RedShiftState.applyRoutingMode(it) },
                 label = { mode ->
@@ -329,13 +322,7 @@ fun SettingsScreen(onOpenSplitApps: () -> Unit = {}) {
                 } else {
                     t("never")
                 },
-                leadingIcon = AppIcons.Refresh,
-                showDivider = true
-            )
-            ListItem(
-                title = t("cached_servers"),
-                trailingText = RedShiftState.cachedServerCount.toString(),
-                leadingIcon = AppIcons.SdStorage
+                leadingIcon = AppIcons.Refresh
             )
         }
 
@@ -370,7 +357,6 @@ fun SettingsScreen(onOpenSplitApps: () -> Unit = {}) {
             // diagnosed without adb. Tapping the version row is the entry point.
             ListItem(
                 title = t("version"),
-                subtitle = t("share_log_hint"),
                 trailingText = BuildConfig.VERSION_NAME,
                 leadingIcon = AppIcons.Info,
                 showDivider = true,
@@ -391,12 +377,6 @@ fun SettingsScreen(onOpenSplitApps: () -> Unit = {}) {
                         RedShiftState.checkForUpdates()
                     }
                 }
-            )
-            ListItem(
-                title = t("local_port"),
-                trailingText = ru.redpillcloud.redshift.service.SingBoxManager.SOCKS_PORT.toString(),
-                leadingIcon = AppIcons.Public,
-                showDivider = true
             )
             // Same bundle as tapping the version row, but stated outright: a support
             // request is almost always "here is what my device did", so the export must
