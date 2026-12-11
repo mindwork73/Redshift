@@ -146,7 +146,7 @@ private fun NavItem(
 ) {
     val icon: ImageVector = when (tab) {
         MainTab.Home -> AppIcons.Home
-        MainTab.Servers -> AppIcons.Public
+        MainTab.Servers -> AppIcons.Servers
         MainTab.Settings -> AppIcons.Settings
         MainTab.Profile -> AppIcons.Person
     }
