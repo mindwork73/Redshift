@@ -6,11 +6,18 @@ import android.net.Uri
 import androidx.core.content.FileProvider
 import ru.redpillcloud.redshift.BuildConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.net.InetSocketAddress
+import java.net.Proxy
 import java.util.concurrent.TimeUnit
 
 /**
@@ -139,41 +146,102 @@ object UpdateChecker {
      * Downloads the release APK into cacheDir/apk and returns the file, or null.
      * Call on a background dispatcher.
      */
-    suspend fun downloadApk(context: Context, url: String, sha256: String = ""): File? = withContext(Dispatchers.IO) {
+    internal data class DownloadRoute(val url: String, val proxyPort: Int? = null)
+
+    /** The tunnel is preferred when active; every mirror is verified using the same digest. */
+    internal fun downloadRoutes(url: String, sha256: String, tunnelReady: Boolean): List<DownloadRoute> {
+        val uri = runCatching { java.net.URI(url) }.getOrNull()
+        val trusted = uri?.scheme.equals("https", true) && uri?.host?.lowercase() in (OWN_HOSTS + "github.com")
+        if (!trusted) return listOf(DownloadRoute(url))
+        val result = mutableListOf<DownloadRoute>()
+        if (tunnelReady) result += DownloadRoute(url, SingBoxManager.MIXED_PORT)
+        result += DownloadRoute(url)
+        result += DownloadRoute(url) // one more attempt can resume an interrupted transfer
+        val file = uri?.path?.substringAfterLast('/').orEmpty()
+        val match = Regex("^RedShift-(\\d+(?:\\.\\d+){1,3})\\.apk$", RegexOption.IGNORE_CASE).matchEntire(file)
+        if (uri?.host?.lowercase() in OWN_HOSTS && match != null && sha256.matches(Regex("[0-9a-fA-F]{64}"))) {
+            val mirror = "https://github.com/$REPO/releases/download/v${match.groupValues[1]}/$file"
+            if (tunnelReady) result += DownloadRoute(mirror, SingBoxManager.MIXED_PORT)
+            result += DownloadRoute(mirror)
+        }
+        return result
+    }
+
+    suspend fun downloadApk(context: Context, url: String, sha256: String = "", onProgress: (Long, Long) -> Unit = { _, _ -> }): File? =
+        downloadApkFromRoutes(context, downloadRoutes(url, sha256, RedShiftVpnService.tunReady), sha256, onProgress)
+
+    internal suspend fun downloadApkFromRoutes(context: Context, routes: List<DownloadRoute>, sha256: String = "", onProgress: (Long, Long) -> Unit = { _, _ -> }): File? = withContext(Dispatchers.IO) {
         val dir = File(context.cacheDir, "apk").apply { mkdirs() }
         val out = File(dir, "redshift-update.apk")
         val partial = File(dir, "redshift-update.apk.part")
         try {
             partial.delete()
-            val req = Request.Builder().url(url)
-                .header("User-Agent", "RedShift/${BuildConfig.VERSION_NAME}")
-                .build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@withContext null
-                val body = resp.body ?: return@withContext null
-                val expected = body.contentLength()
-                val copied = body.byteStream().use { input ->
-                    partial.outputStream().use { output -> input.copyTo(output) }
-                }
-                if (copied == 0L || (expected >= 0 && copied != expected)) return@withContext null
-            }
-            if (sha256.isNotBlank()) {
-                val md = java.security.MessageDigest.getInstance("SHA-256")
-                partial.inputStream().use { input ->
-                    val buf = ByteArray(64 * 1024)
-                    while (true) {
-                        val n = input.read(buf)
-                        if (n < 0) break
-                        md.update(buf, 0, n)
+            for (route in routes) {
+                currentCoroutineContext().ensureActive()
+                try {
+                    // Resume only when the expected digest will verify the assembled file.
+                    val offset = if (sha256.isNotBlank()) partial.length() else 0L
+                    val req = Request.Builder().url(route.url)
+                        .header("User-Agent", "RedShift/${BuildConfig.VERSION_NAME}")
+                        .header("Accept-Encoding", "identity")
+                        .apply { if (offset > 0) header("Range", "bytes=$offset-") }
+                        .build()
+                    val routeClient = client.newBuilder().readTimeout(45, TimeUnit.SECONDS)
+                        .apply { if (route.proxyPort != null) proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", route.proxyPort))) }
+                        .build()
+                    routeClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) throw IOException("Update HTTP ${resp.code}")
+                        val body = resp.body ?: throw IOException("Empty update response")
+                        if (resp.code == 206 && offset == 0L) throw IOException("Unexpected partial update")
+                        val append = offset > 0 && resp.code == 206
+                        val range = if (append) Regex("bytes (\\d+)-(\\d+)/(\\d+)").matchEntire(resp.header("Content-Range").orEmpty()) else null
+                        if (append && (range == null || range.groupValues[1].toLongOrNull() != offset)) {
+                            partial.delete()
+                            throw IOException("Invalid update range")
+                        }
+                        val expected = if (append) range!!.groupValues[3].toLong() else body.contentLength()
+                        val start = if (append) offset else 0L
+                        val maxBytes = 256L * 1024 * 1024
+                        if (expected > maxBytes || start > maxBytes) throw IOException("Update too large")
+                        var copied = start
+                        var lastReported = 0L
+                        body.byteStream().use { input ->
+                            FileOutputStream(partial, append).use { output ->
+                                val buf = ByteArray(64 * 1024)
+                                while (true) {
+                                    currentCoroutineContext().ensureActive()
+                                    val n = input.read(buf)
+                                    if (n < 0) break
+                                    copied += n
+                                    if (copied > maxBytes) throw IOException("Update too large")
+                                    output.write(buf, 0, n)
+                                    val now = System.nanoTime()
+                                    if (now - lastReported >= 200_000_000L) { onProgress(copied, expected); lastReported = now }
+                                }
+                            }
+                        }
+                        if (copied == 0L || (expected >= 0 && copied != expected)) throw IOException("Incomplete update")
+                        if (sha256.isNotBlank()) {
+                            val md = java.security.MessageDigest.getInstance("SHA-256")
+                            partial.inputStream().use { input ->
+                                val buf = ByteArray(64 * 1024)
+                                while (true) { val n = input.read(buf); if (n < 0) break; md.update(buf, 0, n) }
+                            }
+                            val actual = md.digest().joinToString("") { "%02x".format(it) }
+                            if (!actual.equals(sha256, ignoreCase = true)) { partial.delete(); throw IOException("Update hash mismatch") }
+                        }
+                        if (out.exists() && !out.delete()) throw IOException("Cannot replace cached update")
+                        if (!partial.renameTo(out)) throw IOException("Cannot save update")
+                        onProgress(copied, expected)
+                        return@withContext out
                     }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Try the next route; retain verified-range bytes only for digest-checked files.
+                    if (sha256.isBlank()) partial.delete()
                 }
-                val actual = md.digest().joinToString("") { "%02x".format(it) }
-                if (!actual.equals(sha256, ignoreCase = true)) return@withContext null
             }
-            if (out.exists() && !out.delete()) return@withContext null
-            if (!partial.renameTo(out)) return@withContext null
-            out
-        } catch (_: Exception) {
             null
         } finally {
             partial.delete()

@@ -19,6 +19,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -124,10 +128,12 @@ private fun PeriodCard(months: Int, total: Int, selected: Boolean, onClick: () -
             Text(periodLabel(months), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
             Text("${t("offers_total")} $total ₽", color = Color.White.copy(alpha = .8f), fontSize = 13.sp)
         }
-        Column(horizontalAlignment = Alignment.End) {
-            Text("${(total + months / 2) / months}", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 28.sp)
-            Text(t("offers_per_month"), color = Color.White.copy(alpha = .85f), fontSize = 11.sp)
-        }
+        Text(buildAnnotatedString {
+            append("${(total + months / 2) / months}")
+            withStyle(SpanStyle(fontSize = 11.sp, fontWeight = FontWeight.Medium, color = Color.White.copy(alpha = .85f))) {
+                append("\u00A0${t("offers_per_month")}")
+            }
+        }, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 25.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
         Spacer(Modifier.width(14.dp))
         NeonRadio(selected, size = 24.dp)
     }

@@ -168,6 +168,7 @@ fun MainAppContainer() {
 private fun UpdateDialog() {
     val update = RedShiftState.availableUpdate ?: return
     val installing = remember { mutableStateOf(false) }
+    var downloadProgress by remember(update.tagName) { mutableStateOf<Int?>(null) }
     var downloadFailed by remember(update.tagName) { mutableStateOf(false) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -191,9 +192,13 @@ private fun UpdateDialog() {
                 onClick = {
                     installing.value = true
                     downloadFailed = false
+                    downloadProgress = null
                     val appCtx = context.applicationContext
                     scope.launch {
-                        val apk = ru.redpillcloud.redshift.service.UpdateChecker.downloadApk(appCtx, update.apkUrl, update.sha256)
+                        val apk = ru.redpillcloud.redshift.service.UpdateChecker.downloadApk(appCtx, update.apkUrl, update.sha256) { copied, total ->
+                            val expected = total.takeIf { it > 0 } ?: update.sizeBytes
+                            if (expected > 0) scope.launch { downloadProgress = ((copied * 100 / expected).coerceIn(0, 100)).toInt() }
+                        }
                         installing.value = false
                         if (apk != null) {
                             val started = ru.redpillcloud.redshift.service.UpdateChecker.installApk(appCtx, apk)
@@ -208,7 +213,7 @@ private fun UpdateDialog() {
                 }
             ) {
                 Text(
-                    text = if (installing.value) t("update_downloading") else t("update_now"),
+                    text = if (installing.value) t("update_downloading") + (downloadProgress?.let { " $it%" } ?: "") else t("update_now"),
                     color = VpnColors.Accent
                 )
             }
