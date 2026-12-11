@@ -48,11 +48,14 @@ class AutomaticSelectionTest {
 
     @Test fun candidatesExcludeInvalidProfilesAndGhostlane() {
         val base = Server(id = "t", name = "T", flag = "", protocol = "Trojan", address = "192.0.2.1", port = 443, subPassword = "secret")
-        val awg = base.copy(id = "w", protocol = "AmneziaWG", subPrivateKey = "private", subServerPublicKey = "public")
+        val wgKey = java.util.Base64.getEncoder().encodeToString(ByteArray(32) { (it + 1).toByte() })
+        val awg = base.copy(id = "w", protocol = "AmneziaWG", subPrivateKey = wgKey, subServerPublicKey = wgKey)
         val hy2 = base.copy(id = "h", protocol = "Hysteria2")
         val ghost = base.copy(id = "g", protocol = "OLCRTC")
         val invalid = base.copy(id = "bad", protocol = "VLESS", subUuid = "invalid")
-        assertEquals(listOf("t", "w", "h"), autoSelectionCandidates(listOf(base, awg, hy2, ghost, invalid)).map { it.id })
+        val badWg = awg.copy(id = "bad-wg", subPrivateKey = "invalid")
+        val badPsk = awg.copy(id = "bad-psk", subPresharedKey = "invalid")
+        assertEquals(listOf("t", "w", "h"), autoSelectionCandidates(listOf(base, awg, hy2, ghost, invalid, badWg, badPsk)).map { it.id })
     }
 
     @Test fun subscriptionRowsCannotBeDeletedIndividually() {

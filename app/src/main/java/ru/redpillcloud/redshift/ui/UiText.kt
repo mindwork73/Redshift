@@ -81,6 +81,11 @@ object UiText {
             "en" to "Remove a subscription as a whole, or delete an individual key",
             "ru" to "Подписка удаляется целиком, отдельный ключ — по одному"
         ),
+        "delete_subscription" to mapOf("en" to "Remove subscription", "ru" to "Удалить подписку"),
+        "delete_subscription_confirm" to mapOf(
+            "en" to "This server comes from a subscription. Servers of a subscription are removed together. Remove the whole subscription?",
+            "ru" to "Этот сервер из подписки. Серверы подписки удаляются только вместе. Удалить всю подписку?"
+        ),
         "restore_hidden_servers" to mapOf(
             "en" to "Restore deleted servers",
             "ru" to "Восстановить удалённые серверы"

@@ -4,6 +4,9 @@ import ru.redpillcloud.redshift.model.Server
 
 const val AUTO_SERVER_ID = "__redshift_auto__"
 
+private fun validWireGuardKey(key: String): Boolean =
+    runCatching { android.util.Base64.decode(key, android.util.Base64.DEFAULT).size == 32 }.getOrDefault(false)
+
 /** Only profiles the core can start independently; Ghostlane has a separate runtime. */
 fun autoSelectionCandidates(servers: List<Server>): List<Server> = servers.filter { server ->
     val p = server.protocol.uppercase(java.util.Locale.ROOT)
@@ -11,7 +14,8 @@ fun autoSelectionCandidates(servers: List<Server>): List<Server> = servers.filte
     val supported = when {
         p.contains("OLCRTC") -> false
         p.contains("AMNEZIA") || p.contains("AWG") || p.contains("WIREGUARD") || p == "WG" ->
-            server.subPrivateKey.isNotBlank() && server.subServerPublicKey.isNotBlank()
+            validWireGuardKey(server.subPrivateKey) && validWireGuardKey(server.subServerPublicKey) &&
+                (server.subPresharedKey.isBlank() || validWireGuardKey(server.subPresharedKey))
         p.contains("VLESS") || p.contains("VMESS") -> runCatching { java.util.UUID.fromString(server.subUuid) }.isSuccess
         p.contains("TROJAN") || p.contains("HYSTERIA") || p.contains("HY2") || p.contains("SHADOWSOCKS") || p == "SS" ->
             server.subPassword.isNotBlank()

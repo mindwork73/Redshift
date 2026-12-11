@@ -94,7 +94,6 @@ object RedShiftState {
 
     var autoRefresh by mutableStateOf(false)
     var autoRefreshInterval by mutableStateOf(6)
-    var cachedServerCount by mutableStateOf(0)
     var lastRefreshTime by mutableStateOf(0L)
 
     val servers = mutableStateListOf<Server>()
@@ -432,9 +431,6 @@ private fun loadCachedServers() {
             store.refreshIntervalHours.collect { autoRefreshInterval = it }
         }
         scope.launch {
-            store.cachedServersCount.collect { cachedServerCount = it }
-        }
-        scope.launch {
             store.lastRefreshTime.collect { lastRefreshTime = it }
         }
         scope.launch {
@@ -493,8 +489,7 @@ private fun loadCachedServers() {
             store.routingMode.collect { raw ->
                 routingMode = when (raw.lowercase()) {
                     "global" -> RoutingMode.GLOBAL
-                    "direct" -> RoutingMode.DIRECT
-                    else -> RoutingMode.RULE
+                    else -> RoutingMode.RULE // "direct" was removed in 0.3.34
                 }
             }
         }
@@ -768,37 +763,6 @@ private fun loadCachedServers() {
     fun isSubscriptionServer(server: Server): Boolean =
         server.subscriptionUrl.startsWith("http://", ignoreCase = true) ||
             server.subscriptionUrl.startsWith("https://", ignoreCase = true)
-
-    /**
-     * Records a server in the deleted set so the cache loader and the subscription importer
-     * skip it from now on. The server list is rebuilt from those two sources on every launch
-     * and refresh, so a plain removal from memory would only last until the next resync.
-     */
-    private fun hideServer(s: Server) {
-        val keys = hideKeysFor(s)
-        val next = hiddenServers + keys
-        debugLog("hide name='${s.name}' keys=$keys hiddenCount=${next.size}")
-        hiddenServers = next
-        scope.launch { settingsStore?.setHiddenServers(next) }
-    }
-
-    /**
-     * Brings back every server the user deleted. The hidden set is cleared and persisted
-     * first, then the list is rebuilt: from the cache (covers locally imported servers) and,
-     * when a subscription link is set, by re-fetching it — a subscription refresh drops
-     * hidden rows from the cache, so those only come back over the network.
-     */
-    fun restoreHiddenServers() {
-        if (hiddenServers.isEmpty()) return
-        debugLog("restore hidden=${hiddenServers.size} keys=$hiddenServers")
-        hiddenServers = emptySet()
-        scope.launch {
-            settingsStore?.setHiddenServers(emptySet())
-            loadCachedServers()
-            val url = subscriptionUrl
-            if (url.startsWith("http")) importSubscription(url)
-        }
-    }
 
     fun markServerUsed(serverId: String) {
         val server = servers.find { it.id == serverId } ?: return

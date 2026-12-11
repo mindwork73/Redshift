@@ -69,7 +69,6 @@ class SettingsStore(private val context: Context) {
     val autoRefresh: Flow<Boolean> = context.dataStore.data.map { it[KEY_AUTO_REFRESH] ?: false }
     val refreshIntervalHours: Flow<Int> = context.dataStore.data.map { it[KEY_REFRESH_INTERVAL_HOURS] ?: 6 }
     val cachedServersJson: Flow<String> = context.dataStore.data.map { it[KEY_CACHED_SERVERS_JSON] ?: "" }
-    val cachedServersCount: Flow<Int> = context.dataStore.data.map { it[KEY_CACHED_SERVERS_COUNT] ?: 0 }
     val lastRefreshTime: Flow<Long> = context.dataStore.data.map { it[KEY_LAST_REFRESH_TIME] ?: 0L }
     val tariffName: Flow<String> = context.dataStore.data.map { it[KEY_TARIFF_NAME] ?: "" }
     val subscriptionExpiry: Flow<String> = context.dataStore.data.map { it[KEY_SUBSCRIPTION_EXPIRY] ?: "" }
