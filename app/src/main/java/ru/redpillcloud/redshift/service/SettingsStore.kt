@@ -173,13 +173,16 @@ class SettingsStore(private val context: Context) {
             urls.remove(url)
             prefs[KEY_PENDING_RESTORE_URLS] = (prefs[KEY_PENDING_RESTORE_URLS] ?: emptySet()) - url
             prefs[KEY_SUBSCRIPTION_URLS] = urls
-            if (prefs[KEY_SUBSCRIPTION_URL] == url) prefs[KEY_SUBSCRIPTION_URL] = urls.sorted().firstOrNull().orEmpty()
+            val removedCurrent = prefs[KEY_SUBSCRIPTION_URL] == url
+            if (removedCurrent) prefs[KEY_SUBSCRIPTION_URL] = urls.sorted().firstOrNull().orEmpty()
             prefs[KEY_CACHED_SERVERS_JSON] = remaining.toString()
             prefs[KEY_CACHED_SERVERS_COUNT] = remaining.length()
-            prefs[KEY_LAST_REFRESH_TIME] = 0L
-            prefs[KEY_TARIFF_NAME] = ""
-            prefs[KEY_SUBSCRIPTION_EXPIRY] = ""
-            prefs[KEY_SUBSCRIPTION_EXPIRY_TS] = 0L
+            if (removedCurrent) {
+                prefs[KEY_LAST_REFRESH_TIME] = 0L
+                prefs[KEY_TARIFF_NAME] = ""
+                prefs[KEY_SUBSCRIPTION_EXPIRY] = ""
+                prefs[KEY_SUBSCRIPTION_EXPIRY_TS] = 0L
+            }
             removed = true
         }
         return removed

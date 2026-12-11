@@ -139,6 +139,20 @@ class AuditRegressionTest {
         assertEquals(0, org.json.JSONArray(store.getBlockingCachedServersJson()).length())
     }
 
+    @Test fun deletingAnotherSubscriptionKeepsCurrentPlan() = runBlocking {
+        val store = ru.redpillcloud.redshift.service.SettingsStore(ApplicationProvider.getApplicationContext())
+        val other = "https://example.invalid/other"
+        val current = "https://example.invalid/current"
+        store.setSubscriptionUrl(other)
+        store.setSubscriptionUrl(current)
+        store.setTariffName("Current plan")
+        store.setSubscriptionExpiry("2030-01-01")
+        assertTrue(store.removeSubscription(other))
+        assertEquals(current, store.subscriptionUrl.first())
+        assertEquals("Current plan", store.tariffName.first())
+        assertEquals("2030-01-01", store.subscriptionExpiry.first())
+    }
+
     @Test fun manualRefreshFailurePreservesSavedServers() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
         val socket = java.net.ServerSocket(0)

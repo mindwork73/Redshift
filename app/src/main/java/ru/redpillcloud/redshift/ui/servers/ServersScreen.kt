@@ -49,6 +49,8 @@ import ru.redpillcloud.redshift.ui.components.Screen
 import ru.redpillcloud.redshift.ui.components.ScreenHeader
 import ru.redpillcloud.redshift.ui.components.SectionTitle
 import ru.redpillcloud.redshift.ui.t
+import ru.redpillcloud.redshift.service.AUTO_SERVER_ID
+import ru.redpillcloud.redshift.service.autoSelectionCandidates
 import ru.redpillcloud.redshift.ui.theme.RedRadius
 import ru.redpillcloud.redshift.ui.theme.RedSize
 import ru.redpillcloud.redshift.ui.theme.RedSpace
@@ -120,6 +122,19 @@ fun ServersScreen() {
         if (servers.isEmpty()) {
             EmptyServers(onAddSubscription = { showImportSheet = true })
         } else {
+            if (autoSelectionCandidates(servers).isNotEmpty()) {
+                GradientButton(
+                    text = t(if (selectedId == AUTO_SERVER_ID) "smart_auto_selected" else "smart_auto_name"),
+                    icon = AppIcons.NetworkPing,
+                    onClick = {
+                        RedShiftState.selectServer(AUTO_SERVER_ID)
+                        RedShiftState.restartConnection()
+                    }
+                )
+                Spacer(Modifier.height(RedSpace.Xs))
+                Text(t("smart_auto_desc"), style = RedType.Caption, color = VpnColors.TextSecondary)
+                Spacer(Modifier.height(RedSpace.M))
+            }
             Text(
                 text = t("delete_server_hint"),
                 style = RedType.Caption,
@@ -153,16 +168,6 @@ fun ServersScreen() {
             }
         }
 
-        // Shown whenever the user deleted something, so deleted servers can be brought back
-        // even when the visible list is (almost) empty.
-        if (RedShiftState.hiddenServers.isNotEmpty()) {
-            Spacer(Modifier.height(RedSpace.S))
-            GradientButton(
-                text = t("restore_hidden_servers"),
-                onClick = { RedShiftState.restoreHiddenServers() }
-            )
-        }
-
         Spacer(Modifier.height(RedSpace.M))
     }
 
@@ -171,19 +176,21 @@ fun ServersScreen() {
     }
 
     serverToDelete?.let { server ->
+        val isSubscription = RedShiftState.isSubscriptionServer(server)
         AlertDialog(
             onDismissRequest = { serverToDelete = null },
-            title = { Text(text = t("delete_server")) },
-            text = { Text(text = "${server.name}\n\n${t("delete_server_confirm")}") },
+            title = { Text(text = t(if (isSubscription) "subscription_remove" else "delete_server")) },
+            text = { Text(text = "${server.name}\n\n${t(if (isSubscription) "subscription_remove_confirm" else "delete_server_confirm")}") },
             containerColor = VpnColors.Background,
             titleContentColor = VpnColors.TextPrimary,
             textContentColor = VpnColors.TextSecondary,
             confirmButton = {
                 TextButton(onClick = {
-                    RedShiftState.removeServer(server.id)
+                    if (isSubscription) RedShiftState.removeSubscription(server.subscriptionUrl)
+                    else RedShiftState.removeServer(server.id)
                     serverToDelete = null
                 }) {
-                    Text(text = t("delete"), color = VpnColors.Danger)
+                    Text(text = t(if (isSubscription) "subscription_remove" else "delete"), color = VpnColors.Danger)
                 }
             },
             dismissButton = {

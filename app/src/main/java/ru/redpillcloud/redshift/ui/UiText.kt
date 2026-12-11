@@ -68,6 +68,9 @@ object UiText {
 
         // ── Servers (§8.2) ──
         "server_active" to mapOf("en" to "Active", "ru" to "Активный"),
+        "smart_auto_name" to mapOf("en" to "RedShift automatic", "ru" to "Автовыбор RedShift"),
+        "smart_auto_selected" to mapOf("en" to "RedShift automatic · selected", "ru" to "Автовыбор RedShift · выбран"),
+        "smart_auto_desc" to mapOf("en" to "Tests available servers through the tunnel. Ghostlane is selected separately.", "ru" to "Проверяет доступные серверы через туннель. Ghostlane выбирается отдельно."),
         "delete_server" to mapOf("en" to "Delete server", "ru" to "Удалить сервер"),
         "delete_server_confirm" to mapOf(
             "en" to "Remove this server from the list?",
@@ -75,8 +78,8 @@ object UiText {
         ),
         "delete" to mapOf("en" to "Delete", "ru" to "Удалить"),
         "delete_server_hint" to mapOf(
-            "en" to "Tap the bin to remove a server",
-            "ru" to "Нажмите корзину, чтобы удалить сервер"
+            "en" to "Remove a subscription as a whole, or delete an individual key",
+            "ru" to "Подписка удаляется целиком, отдельный ключ — по одному"
         ),
         "restore_hidden_servers" to mapOf(
             "en" to "Restore deleted servers",
@@ -236,10 +239,10 @@ object UiText {
         "logout_confirm" to mapOf("en" to "Log out of RedShift?", "ru" to "Выйти из RedShift?"),
         "support_bot" to mapOf("en" to "Support bot", "ru" to "Бот поддержки"),
         "device_count" to mapOf("en" to "%1\$d of %2\$d", "ru" to "%1\$d из %2\$d"),
-        "auto_select_best" to mapOf("en" to "Auto-select best", "ru" to "Автовыбор лучшего"),
+        "auto_select_best" to mapOf("en" to "Preselect by latency", "ru" to "Предварительный выбор по пингу"),
         "auto_select_best_desc" to mapOf(
-            "en" to "After measuring, pick the least loaded server, then the lowest ping",
-            "ru" to "После замера выбрать наименее загруженный сервер, затем с минимальной задержкой"
+            "en" to "Select after measuring latency. For traffic-based switching, use RedShift auto-select in Servers.",
+            "ru" to "Выбирать после замера пинга. Для переключения по проверке трафика используйте автовыбор RedShift в списке серверов."
         ),
         "cd_sort_by_ping" to mapOf("en" to "Sort by latency", "ru" to "Сортировка по пингу"),
 

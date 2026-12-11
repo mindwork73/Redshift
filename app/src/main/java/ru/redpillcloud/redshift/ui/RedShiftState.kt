@@ -170,6 +170,19 @@ object RedShiftState {
         resetDefaultData()
         loadFromSettings()
         loadCachedServers()
+        // Older versions hid individual subscription rows. Restore those rows by
+        // clearing the old exclusions and refreshing each saved subscription once.
+        scope.launch {
+            val store = settingsStore ?: return@launch
+            if (store.hiddenServers.first().isNotEmpty()) {
+                store.setHiddenServers(emptySet())
+                hiddenServers = emptySet()
+                val urls = store.subscriptionUrls.first()
+                withContext(Dispatchers.IO) {
+                    for (url in urls) ru.redpillcloud.redshift.service.SubscriptionRefresher.refreshOne(store, url)
+                }
+            }
+        }
         requestBatteryOptimization()
         ru.redpillcloud.redshift.service.ExpiryReminderScheduler.schedule(context.applicationContext)
         // Shade controls: one observer keeps the QS tile and the "Disconnected · Connect"
@@ -320,7 +333,9 @@ private fun loadCachedServers() {
             }
             servers.clear()
             servers.addAll(updated)
-            if (previousSelected != null && updated.none { it.id == selectedServerId }) {
+            if ((selectedServerId == AUTO_SERVER_ID || (previousSelected == null && savedSelection == AUTO_SERVER_ID)) && autoSelectionCandidates(updated).isNotEmpty()) {
+                selectedServerId = AUTO_SERVER_ID
+            } else if (previousSelected != null && updated.none { it.id == selectedServerId }) {
                 val replacement = updated.firstOrNull { it.subscriptionUrl == previousSelected.subscriptionUrl && (it.sameEndpointAs(previousSelected) || it.sameNamedAs(previousSelected)) }
                 selectedServerId = (replacement ?: updated.firstOrNull())?.id.orEmpty()
                 settingsStore?.setSelectedServerId(selectedServerId)
@@ -353,7 +368,7 @@ private fun loadCachedServers() {
                 updated.add(if (known != null) candidate.copy(latency = known.latency) else candidate)
             }
             if (updated.isEmpty()) return false
-            if (active != null) {
+            if (active != null && active.id != AUTO_SERVER_ID) {
                 val same = updated.filter { it.subscriptionUrl == active.subscriptionUrl }
                 val match = updated.firstOrNull { it.id == active.id }
                     ?: same.firstOrNull { it.sameEndpointAs(active) }
@@ -557,7 +572,7 @@ private fun loadCachedServers() {
                 serverLoad = score
             }
             debugLog("load scores=$score")
-            if (autoSelectBestServer && connectionState != ConnectionState.CONNECTED) {
+            if (autoSelectBestServer && selectedServerId != AUTO_SERVER_ID && connectionState != ConnectionState.CONNECTED) {
                 val best = pickAutoServer(servers.toList().filter { it.latency > 0 })
                 if (best != null) {
                     kotlinx.coroutines.withContext(Dispatchers.Main) {
@@ -718,16 +733,19 @@ private fun loadCachedServers() {
     fun serverFlag(server: Server?): String = serverFlagFor(server)
 
     fun getSelectedServer(): Server? {
+        if (selectedServerId == AUTO_SERVER_ID && autoSelectionCandidates(servers.toList()).isNotEmpty()) {
+            return Server(id = AUTO_SERVER_ID, flag = "", name = t("smart_auto_name"), protocol = "AUTO", address = "", port = 0)
+        }
         return servers.find { it.id == selectedServerId }
     }
 
     fun removeServer(serverId: String) {
-        val wasActive = selectedServerId == serverId
+        val wasActive = selectedServerId == serverId ||
+            (selectedServerId == AUTO_SERVER_ID && servers.any { it.id == serverId && autoSelectionCandidates(listOf(it)).isNotEmpty() })
         val victim = servers.find { it.id == serverId }
+        if (victim != null && isSubscriptionServer(victim)) return
         debugLog("remove id=$serverId name='${victim?.name ?: "-"}' wasActive=$wasActive state=$connectionState")
         victim?.let { server ->
-            // Subscription entries need an exclusion because the publisher can send them again.
-            if (server.subscriptionUrl.startsWith("http://") || server.subscriptionUrl.startsWith("https://")) hideServer(server)
             scope.launch { settingsStore?.removeCachedServer(server.id, server.subExtra) }
         }
         servers.removeAll { it.id == serverId }
@@ -741,11 +759,15 @@ private fun loadCachedServers() {
                 debugLog("remove: active server deleted, disconnecting")
                 disconnectVpnInternal()
             }
-            selectedServerId = servers.firstOrNull()?.id ?: ""
+            selectedServerId = if (selectedServerId == AUTO_SERVER_ID && autoSelectionCandidates(servers.toList()).isNotEmpty()) AUTO_SERVER_ID else servers.firstOrNull()?.id.orEmpty()
             debugLog("remove: selectedServerId -> '${selectedServerId}'")
             scope.launch { settingsStore?.setSelectedServerId(selectedServerId) }
         }
     }
+
+    fun isSubscriptionServer(server: Server): Boolean =
+        server.subscriptionUrl.startsWith("http://", ignoreCase = true) ||
+            server.subscriptionUrl.startsWith("https://", ignoreCase = true)
 
     /**
      * Records a server in the deleted set so the cache loader and the subscription importer
@@ -1046,6 +1068,12 @@ private fun loadCachedServers() {
         isCancelled: () -> Boolean,
     ): Boolean {
         val sub = server.toSubServer()
+        val automatic = server.id == AUTO_SERVER_ID
+        val autoCandidates = if (automatic) autoSelectionCandidates(servers.toList()).map { it.toSubServer() } else emptyList()
+        if (automatic && autoCandidates.isEmpty()) {
+            vpnError = "invalid-profile"
+            return false
+        }
         val ctx = appContext
         val filesDir = ctx?.filesDir?.absolutePath ?: ""
         if (ctx != null && filesDir.isNotEmpty()) {
@@ -1062,7 +1090,16 @@ private fun loadCachedServers() {
         // list from a previous session must not leak into routing.
         val domainSplitEnabled = splitTunnelEnabled && !splitTunnelByApps
         val config = withContext(Dispatchers.IO) {
-            SingBoxConfigGenerator().generateConfig(
+            if (automatic) SingBoxConfigGenerator().generateAutoConfig(
+                autoCandidates,
+                filesDir,
+                if (domainSplitEnabled) splitDomains else emptyList(),
+                domainSplitEnabled && splitTunnelOnly,
+                routingMode.name.lowercase(),
+                bypassRussia = true,
+                bypassChina = false,
+                blockAds = blockAds
+            ) else SingBoxConfigGenerator().generateConfig(
                 sub,
                 SingBoxManager.SOCKS_PORT,
                 filesDir,
@@ -1341,29 +1378,33 @@ private fun loadCachedServers() {
         }
     }
 
-    fun removeCurrentSubscription() {
-        val url = subscriptionUrl
+    fun removeCurrentSubscription() = removeSubscription(subscriptionUrl)
+
+    fun removeSubscription(url: String) {
         val store = settingsStore ?: return
         if (url.isBlank() || isImporting || isRefreshingSubscriptions) return
         scope.launch {
             try {
+                val removedCurrent = subscriptionUrl == url
                 if (!store.removeSubscription(url)) return@launch
                 importGeneration++
                 val remainingUrls = store.subscriptionUrls.first()
                 appContext?.let {
                     if (remainingUrls.isEmpty()) AutoRefreshScheduler.cancel(it)
-                    ExpiryReminderScheduler.cancel(it)
+                    if (removedCurrent) ExpiryReminderScheduler.cancel(it)
                 }
-                val removedSelected = servers.any { it.subscriptionUrl == url && it.id == selectedServerId }
+                val removedSelected = servers.any { it.subscriptionUrl == url && (it.id == selectedServerId || selectedServerId == AUTO_SERVER_ID) }
                 if (removedSelected && connectionState != ConnectionState.DISCONNECTED) disconnectVpnInternal()
                 servers.removeAll { it.subscriptionUrl == url }
                 recentServers.removeAll { it.subscriptionUrl == url }
                 subscriptions.removeAll { it.url == url }
                 subscriptionUrl = store.subscriptionUrl.first()
-                subscriptionPlan = ""
-                subscriptionExpiry = ""
+                if (removedCurrent) {
+                    subscriptionPlan = ""
+                    subscriptionExpiry = ""
+                }
                 if (removedSelected) {
-                    selectedServerId = servers.firstOrNull()?.id.orEmpty()
+                    selectedServerId = if (selectedServerId == AUTO_SERVER_ID && autoSelectionCandidates(servers.toList()).isNotEmpty()) AUTO_SERVER_ID else servers.firstOrNull()?.id.orEmpty()
                     store.setSelectedServerId(selectedServerId)
                 }
             } catch (e: Exception) {
@@ -1456,7 +1497,7 @@ if (isSingleCustomLink) {
                 keepActiveServerDuringImport(previousSelected, url)
                 cacheServersToStore(result.servers, url)
                 val first = result.servers.first()
-                if (connectionState == ConnectionState.DISCONNECTED && servers.any { it.id == first.id }) {
+                if (connectionState == ConnectionState.DISCONNECTED && selectedServerId != AUTO_SERVER_ID && servers.any { it.id == first.id }) {
                     selectedServerId = first.id
                     settingsStore?.let { it.setSelectedServerId(first.id) }
                 }
@@ -1470,7 +1511,7 @@ if (isSingleCustomLink) {
                 keepActiveServerDuringImport(previousSelected, url)
 
                 val first = result.servers.first()
-                if (connectionState == ConnectionState.DISCONNECTED && servers.any { it.id == first.id }) {
+                if (connectionState == ConnectionState.DISCONNECTED && selectedServerId != AUTO_SERVER_ID && servers.any { it.id == first.id }) {
                     selectedServerId = first.id
                     settingsStore?.let { store ->
                         store.setSelectedServerId(first.id)

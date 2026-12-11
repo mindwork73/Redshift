@@ -34,6 +34,7 @@ class RedShiftTileService : TileService() {
         updateTile()
     }
 
+    @android.annotation.SuppressLint("StartActivityAndCollapseDeprecated") // Pre-34 branch only.
     override fun onClick() {
         super.onClick()
         val live = RedShiftVpnService.tunReady ||

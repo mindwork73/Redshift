@@ -9,6 +9,7 @@ class SingBoxConfigGenerator {
     companion object {
         const val CLASH_API_PORT = 9090
         const val MIXED_PORT = 10809
+        const val AUTO_OUTBOUND_TAG = "redshift-auto"
         /** Local SOCKS5 port the olcRTC runtime binds before sing-box routes through it. */
         const val OLCRTC_SOCKS_PORT = 8788
         private const val REMOTE_DNS = "https://8.8.8.8/dns-query"
@@ -80,6 +81,43 @@ class SingBoxConfigGenerator {
             })
         })
         return config.toString(2)
+    }
+
+    /** A single TUN with real end-to-end URL tests for each eligible protocol. */
+    fun generateAutoConfig(servers: List<SubServer>, filesDir: String = "", splitDomains: List<String> = emptyList(), splitOnly: Boolean = false, routingMode: String = "rule", bypassRussia: Boolean = true, bypassChina: Boolean = false, blockAds: Boolean = false): String {
+        require(servers.isNotEmpty()) { "No servers available for automatic selection" }
+        val cfg = baseTunConfig(servers.first())
+        cfg.put("dns", buildDnsConfig(servers.first().copy(id = AUTO_OUTBOUND_TAG), filesDir))
+        val outbounds = JSONArray()
+        val endpoints = JSONArray()
+        val tags = JSONArray()
+        servers.forEachIndexed { index, server ->
+            require(!isOlcrtcProtocol(server)) { "Ghostlane requires its own runtime" }
+            val usesTls = server.tls || server.protocol.contains("TLS", true) || server.protocol.contains("REALITY", true) ||
+                server.publicKey.isNotEmpty() || server.protocol.contains("TROJAN", true) ||
+                server.protocol.contains("HYSTERIA", true) || server.protocol.contains("HY2", true)
+            val endpoint = if (isAmneziaProtocol(server)) amneziaEndpointHost(server.address) else server.address
+            val candidate = server.copy(id = "redshift-auto-$index", address = resolveHostToIp(endpoint),
+                sni = if (usesTls && server.sni.isBlank()) server.address else server.sni)
+            tags.put(candidate.id)
+            if (isAmneziaProtocol(candidate)) endpoints.put(buildAmneziaWgOutbound(candidate))
+            else outbounds.put(buildOutbound(candidate))
+        }
+        outbounds.put(JSONObject().apply {
+            put("type", "urltest"); put("tag", AUTO_OUTBOUND_TAG); put("outbounds", tags)
+            // Numeric HTTPS target avoids a DNS -> auto group -> DNS bootstrap cycle.
+            put("url", "https://1.1.1.1/cdn-cgi/trace")
+            put("interval", "1m"); put("tolerance", 100); put("interrupt_exist_connections", true)
+        })
+        outbounds.put(JSONObject().apply { put("type", "direct"); put("tag", "direct") })
+        outbounds.put(JSONObject().apply { put("type", "block"); put("tag", "block") })
+        cfg.put("outbounds", outbounds)
+        if (endpoints.length() > 0) cfg.put("endpoints", endpoints)
+        cfg.put("route", buildRouteConfig(AUTO_OUTBOUND_TAG, filesDir, splitDomains, splitOnly, routingMode, bypassRussia, bypassChina, blockAds, dnsHijack = false))
+        cfg.put("experimental", JSONObject().apply {
+            put("clash_api", JSONObject().apply { put("external_controller", "127.0.0.1:$CLASH_API_PORT"); put("default_mode", "Rule") })
+        })
+        return cfg.toString(2)
     }
 
     fun generateMixedConfig(server: SubServer, socksPort: Int = 10808): String {
