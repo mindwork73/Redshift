@@ -43,6 +43,15 @@ object AppIcons {
     val Share: ImageVector by lazy { icon("Share", "M 15.0 5.0 A 3.0 3.0 0 1 0 21.0 5.0 A 3.0 3.0 0 1 0 15.0 5.0", "M 3.0 12.0 A 3.0 3.0 0 1 0 9.0 12.0 A 3.0 3.0 0 1 0 3.0 12.0", "M 15.0 19.0 A 3.0 3.0 0 1 0 21.0 19.0 A 3.0 3.0 0 1 0 15.0 19.0", "M 8.59 13.51 L 15.42 17.49", "M 15.41 6.51 L 8.59 10.49") }
     val Shield: ImageVector by lazy { icon("Shield", "M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z") }
     val Sort: ImageVector by lazy { icon("Sort", "M2 5h20", "M6 12h12", "M9 19h6") }
+    val Search: ImageVector by lazy { icon("Search", "M 3 11 A 8 8 0 1 0 19 11 A 8 8 0 1 0 3 11", "m21 21-4.3-4.3") }
     val VerifiedUser: ImageVector by lazy { icon("VerifiedUser", "M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z", "m9 12 2 2 4-4") }
     val ServerPin: ImageVector by lazy { icon("ServerPin", "M20 10c0 4.993-5.539 10.193-7.399 11.799a1 1 0 0 1-1.202 0C9.539 20.193 4 14.993 4 10a8 8 0 0 1 16 0", "M 9.0 10.0 A 3.0 3.0 0 1 0 15.0 10.0 A 3.0 3.0 0 1 0 9.0 10.0") }
+    val Crown: ImageVector by lazy { icon("Crown", "M11.562 3.266a.5.5 0 0 1 .876 0L15.39 8.87a1 1 0 0 0 1.516.294L21.183 5.5a.5.5 0 0 1 .798.519l-2.834 10.246a1 1 0 0 1-.956.734H5.81a1 1 0 0 1-.957-.734L2.02 6.02a.5.5 0 0 1 .798-.519l4.276 3.664a1 1 0 0 0 1.516-.294z", "M5 21h14") }
+    val Zap: ImageVector by lazy { icon("Zap", "M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z") }
+    val Gauge: ImageVector by lazy { icon("Gauge", "m12 14 4-4", "M3.34 19a10 10 0 1 1 17.32 0") }
+    val EyeOff: ImageVector by lazy { icon("EyeOff", "M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49", "M14.084 14.158a3 3 0 0 1-4.242-4.242", "M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143", "m2 2 20 20") }
+    val More: ImageVector by lazy { icon("More", "M 11 12 A 1 1 0 1 0 13 12 A 1 1 0 1 0 11 12", "M 18 12 A 1 1 0 1 0 20 12 A 1 1 0 1 0 18 12", "M 4 12 A 1 1 0 1 0 6 12 A 1 1 0 1 0 4 12") }
+    val ArrowDown: ImageVector by lazy { icon("ArrowDown", "M12 5v14", "m19 12-7 7-7-7") }
+    val ArrowUp: ImageVector by lazy { icon("ArrowUp", "m5 12 7-7 7 7", "M12 19V5") }
+    val Route: ImageVector by lazy { icon("Route", "M 3 19 A 3 3 0 1 0 9 19 A 3 3 0 1 0 3 19", "M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15", "M 15 5 A 3 3 0 1 0 21 5 A 3 3 0 1 0 15 5") }
 }

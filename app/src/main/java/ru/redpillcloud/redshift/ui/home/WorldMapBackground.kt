@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import org.json.JSONArray
+import ru.redpillcloud.redshift.service.serverFlagFor
 
 private data class MapPlace(val longitude: Float, val latitude: Float)
 private val russia = MapPlace(37.62f, 55.75f)
@@ -25,6 +26,13 @@ private val russia = MapPlace(37.62f, 55.75f)
 /** Coordinates describe a server's region, not the device's physical location. */
 private fun placeFor(server: Server?): MapPlace? {
     if (server == null) return null
+    when (serverFlagFor(server)) {
+        "🇳🇱" -> return MapPlace(4.90f, 52.37f)
+        "🇪🇺" -> return MapPlace(28.83f, 47.01f)
+        "🇺🇸" -> return MapPlace(-74.0f, 40.7f)
+        "🇬🇧" -> return MapPlace(-0.13f, 51.51f)
+        "🇸🇬" -> return MapPlace(103.82f, 1.35f)
+    }
     val hint = "${server.name} ${server.address} ${server.subExtra}".lowercase()
     return when {
         Regex("(^|[^a-z])(nl|netherlands|amsterdam)([^a-z]|$)").containsMatchIn(hint) || hint.contains("нидерланд") || hint.contains("37.220.84.106") -> MapPlace(4.90f, 52.37f)
@@ -72,8 +80,8 @@ fun WorldMapBackground(state: ConnectionState, server: Server?, modifier: Modifi
         val originY = size.height * .44f - fy * worldHeight + drag.y
         withTransform({ translate(originX, originY); scale(worldWidth, worldHeight, Offset.Zero) }) {
             paths.forEach {
-                drawPath(it, Color(0xFF272E30))
-                drawPath(it, Color(0xFF4A5554), style = Stroke(width = .00045f))
+                drawPath(it, Color(0xFF0D5930))
+                drawPath(it, Color(0xFF287C49), style = Stroke(width = .00045f))
             }
         }
         for (i in 0..12) {

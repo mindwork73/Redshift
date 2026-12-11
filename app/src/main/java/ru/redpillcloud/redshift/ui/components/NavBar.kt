@@ -47,27 +47,16 @@ import ru.redpillcloud.redshift.ui.theme.VpnColors
  * centring let the taller active stack push its label below the others, and a bar shorter
  * than the stack made Compose centre the whole stack and spill the labels past the edge.
  */
-private val BarHeight = 80.dp
-private val ItemHeight = 68.dp
+private val BarHeight = 66.dp
+private val ItemHeight = 56.dp
 private val ActiveCircle = CircleShape
 private val ActiveCircleSize = 46.dp
 private val ActiveHaloSize = 52.dp
-private val IconFrameSize = 52.dp
+private val IconFrameSize = 52.dp // icon-only bar (mockup): no label line
 private val IconSize = 24.dp
-private val BarSideMargin = 16.dp
+private val BarSideMargin = 28.dp
 private val BarBottomMargin = 10.dp
 
-/**
- * Label style of a tab: one step below [ru.redpillcloud.redshift.ui.theme.RedType.CaptionMedium] so a
- * long translation ("Настройки", "Impostazioni") still fits the 48dp active pill.
- */
-private val TabLabelStyle = TextStyle(
-    fontFamily = ru.redpillcloud.redshift.ui.theme.Inter,
-    fontSize = 11.sp,
-    lineHeight = 14.sp,
-    fontWeight = FontWeight.Medium,
-    letterSpacing = 0.1.sp
-)
 
 /**
  * Bottom navigation (REDESIGN.md §6 / §7.4), restyled as a floating "pill" bar: it is
@@ -103,16 +92,16 @@ fun NavBar(
                 .height(BarHeight)
                 .shadow(
                     elevation = 16.dp,
-                    shape = RoundedCornerShape(RedRadius.XLarge),
+                    shape = RoundedCornerShape(50),
                     ambientColor = VpnColors.NavBarFloatingShadow,
                     spotColor = VpnColors.NavBarFloatingShadow
                 )
-                .clip(RoundedCornerShape(RedRadius.XLarge))
+                .clip(RoundedCornerShape(50))
                 .background(VpnColors.NavBarFloatingFill)
                 .border(
                     width = 1.dp,
                     color = VpnColors.NavBarFloatingBorder,
-                    shape = RoundedCornerShape(RedRadius.XLarge)
+                    shape = RoundedCornerShape(50)
                 )
         ) {
             // Top-edge glint: the same liquid-glass highlight the cards carry, kept
@@ -176,7 +165,7 @@ private fun NavItem(
             horizontalAlignment = Alignment.CenterHorizontally,
             // Top-aligned inside a fixed-height item: the frame is identical in every tab,
             // so all four labels land on the same baseline.
-            verticalArrangement = Arrangement.Top,
+            verticalArrangement = Arrangement.Center,
             modifier = Modifier
                 .height(ItemHeight)
                 .padding(horizontal = RedSpace.Xxs)
@@ -213,21 +202,12 @@ private fun NavItem(
                 }
                 Icon(
                     imageVector = icon,
-                    contentDescription = null,
+                    contentDescription = t(tab.labelKey),
                     tint = if (selected) VpnColors.NavBarItemActive else VpnColors.TextTertiary,
                     modifier = Modifier.size(IconSize)
                 )
             }
 
-            Spacer(Modifier.height(2.dp))
-
-            Text(
-                text = t(tab.labelKey),
-                style = TabLabelStyle,
-                color = if (selected) VpnColors.TextPrimary else VpnColors.TextTertiary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
         }
     }
 }

@@ -31,9 +31,11 @@ object TunnelConnectivity {
                     override fun responseHeadersStart(call: Call) { stage = "response_started" }
                 })
                 .proxy(Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", proxyPort)))
-                .connectTimeout(6, TimeUnit.SECONDS)
-                .readTimeout(6, TimeUnit.SECONDS)
-                .callTimeout(12, TimeUnit.SECONDS)
+                // XHTTP and bridged routes can take several seconds for the first request
+                // (session setup over the relay); 6/12 s produced false "unconfirmed" alarms.
+                .connectTimeout(12, TimeUnit.SECONDS)
+                .readTimeout(12, TimeUnit.SECONDS)
+                .callTimeout(25, TimeUnit.SECONDS)
                 .build()
             client.newCall(Request.Builder().url(url).get().build()).execute().use {
                 Result(it.isSuccessful, "http_${it.code}", elapsed(), stage)

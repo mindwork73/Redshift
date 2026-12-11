@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -17,6 +19,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.font.FontWeight
 import ru.redpillcloud.redshift.ui.theme.RedSpace
 import ru.redpillcloud.redshift.ui.theme.RedType
 import ru.redpillcloud.redshift.ui.theme.VpnColors
@@ -70,12 +75,11 @@ fun ScreenHeader(
         modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            text = title,
-            style = RedType.Display,
-            color = VpnColors.TextPrimary,
-            modifier = Modifier.weight(1f)
-        )
+        Column(Modifier.weight(1f)) {
+            Text("REDSHIFT", color = VpnColors.Accent, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 2.sp)
+            Spacer(Modifier.height(4.dp))
+            Text(text = title, style = RedType.Display, color = VpnColors.TextPrimary)
+        }
         Row(
             horizontalArrangement = Arrangement.spacedBy(RedSpace.Xs),
             verticalAlignment = Alignment.CenterVertically,

@@ -104,10 +104,11 @@ class SingBoxConfigGenerator {
             else outbounds.put(buildOutbound(candidate))
         }
         outbounds.put(JSONObject().apply {
-            put("type", "urltest"); put("tag", AUTO_OUTBOUND_TAG); put("outbounds", tags)
-            // Numeric HTTPS target avoids a DNS -> auto group -> DNS bootstrap cycle.
-            put("url", "https://1.1.1.1/cdn-cgi/trace")
-            put("interval", "1m"); put("tolerance", 100); put("interrupt_exist_connections", true)
+            // Sticky failover: AutoFailover picks the route through the clash API and only
+            // moves away from it when it stops working (urltest flipped on every ping change).
+            // Candidates arrive in priority order, so the default is the preferred route.
+            put("type", "selector"); put("tag", AUTO_OUTBOUND_TAG); put("outbounds", tags)
+            put("default", tags.getString(0)); put("interrupt_exist_connections", true)
         })
         outbounds.put(JSONObject().apply { put("type", "direct"); put("tag", "direct") })
         outbounds.put(JSONObject().apply { put("type", "block"); put("tag", "block") })

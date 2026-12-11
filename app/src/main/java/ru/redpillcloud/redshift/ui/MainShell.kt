@@ -35,6 +35,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.core.content.ContextCompat
 import ru.redpillcloud.redshift.ui.components.NavBar
 import ru.redpillcloud.redshift.ui.home.HomeScreen
+import ru.redpillcloud.redshift.ui.home.SpeedTestScreen
 import ru.redpillcloud.redshift.ui.onboarding.OnboardingScreen
 import ru.redpillcloud.redshift.ui.profile.ProfileScreen
 import ru.redpillcloud.redshift.ui.servers.ServersScreen
@@ -65,6 +66,7 @@ enum class MainTab(val labelKey: String) {
 fun MainAppContainer() {
     var currentTab by rememberSaveable { mutableStateOf(MainTab.Home) }
     var splitAppsOpen by rememberSaveable { mutableStateOf(false) }
+    var speedTestOpen by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
     val prefs = remember(context) {
         context.getSharedPreferences("redshift_ui_prefs", Context.MODE_PRIVATE)
@@ -100,8 +102,10 @@ fun MainAppContainer() {
             })
         } else {
             // System back returns to Home from any other tab; sheets close themselves.
-            BackHandler(enabled = splitAppsOpen || currentTab != MainTab.Home) {
-                if (splitAppsOpen) {
+            BackHandler(enabled = speedTestOpen || splitAppsOpen || currentTab != MainTab.Home) {
+                if (speedTestOpen) {
+                    speedTestOpen = false
+                } else if (splitAppsOpen) {
                     splitAppsOpen = false
                 } else {
                     currentTab = MainTab.Home
@@ -110,7 +114,7 @@ fun MainAppContainer() {
 
             Scaffold(
                 bottomBar = {
-                    if (!splitAppsOpen) {
+                    if (!splitAppsOpen && !speedTestOpen) {
                         NavBar(
                             selected = currentTab,
                             onSelect = { currentTab = it }
@@ -120,7 +124,9 @@ fun MainAppContainer() {
                 containerColor = VpnColors.Background,
                 contentWindowInsets = WindowInsets(0, 0, 0, 0)
             ) { paddingValues ->
-                if (splitAppsOpen) {
+                if (speedTestOpen) {
+                    SpeedTestScreen(onBack = { speedTestOpen = false })
+                } else if (splitAppsOpen) {
                     SplitTunnelAppsScreen(onBack = { splitAppsOpen = false })
                 } else {
                 Box(
@@ -138,7 +144,8 @@ fun MainAppContainer() {
                     ) { tab ->
                         when (tab) {
                             MainTab.Home -> HomeScreen(
-                                onOpenServers = { currentTab = MainTab.Servers }
+                                onOpenServers = { currentTab = MainTab.Servers },
+                                onOpenSpeedTest = { speedTestOpen = true }
                             )
 
                             MainTab.Servers -> ServersScreen()

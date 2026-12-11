@@ -1,10 +1,17 @@
 package ru.redpillcloud.redshift.ui.servers
 
+import ru.redpillcloud.redshift.ui.components.FlagBadge
+import ru.redpillcloud.redshift.ui.components.Neon
+import ru.redpillcloud.redshift.ui.components.NeonRadio
+import ru.redpillcloud.redshift.ui.components.SignalBars
+
 import ru.redpillcloud.redshift.model.Server
 import ru.redpillcloud.redshift.model.ConnectionState
 import ru.redpillcloud.redshift.ui.icons.AppIcons
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,6 +32,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -34,7 +43,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ru.redpillcloud.redshift.ui.DASH
@@ -65,6 +76,8 @@ import ru.redpillcloud.redshift.ui.theme.VpnColors
 fun ServersScreen() {
     var showImportSheet by remember { mutableStateOf(false) }
     var serverToDelete by remember { mutableStateOf<Server?>(null) }
+    var search by remember { mutableStateOf("") }
+    var showAutoInfo by remember { mutableStateOf(false) }
 
     val servers = RedShiftState.servers.toList()
     val selectedId = RedShiftState.selectedServerId
@@ -72,23 +85,13 @@ fun ServersScreen() {
 
     // Sections: subscription (in the subscription's own order, "⚡ Авто" first as in Happ),
     // Amnezia keys, whitelist servers, then anything added by hand.
-    val sections = groupServers(servers, sortByPing)
+    val filteredServers = servers.filter { search.isBlank() || it.name.contains(search.trim(), true) || it.protocol.contains(search.trim(), true) }
+    val sections = groupServers(filteredServers, sortByPing)
 
     Screen(scrollable = true) {
         ScreenHeader(
             title = t("nav_servers"),
             actions = {
-                GlassIconButton(
-                    icon = AppIcons.Sort,
-                    contentDescription = t("cd_sort_by_ping"),
-                    onClick = { RedShiftState.setSortByPingEnabled(!RedShiftState.sortByPing) },
-                    tint = if (sortByPing) VpnColors.Accent else VpnColors.TextPrimary
-                )
-                GlassIconButton(
-                    icon = AppIcons.NetworkPing,
-                    contentDescription = t("cd_ping_all"),
-                    onClick = { RedShiftState.pingAllServers() }
-                )
                 GlassIconButton(
                     icon = AppIcons.Add,
                     contentDescription = t("add_server_btn"),
@@ -97,14 +100,31 @@ fun ServersScreen() {
             }
         )
 
-        Spacer(Modifier.height(RedSpace.L))
-        if (RedShiftState.subscriptionUrls.isNotEmpty()) {
-            GradientButton(
-                text = if (RedShiftState.isRefreshingSubscriptions) t("subscription_refreshing") else t("refresh_all_subscriptions"),
-                enabled = !RedShiftState.isRefreshingSubscriptions && !RedShiftState.isImporting,
-                icon = AppIcons.Refresh,
-                onClick = { RedShiftState.refreshSubscriptions() }
+        Spacer(Modifier.height(RedSpace.M))
+        OutlinedTextField(
+            value = search, onValueChange = { search = it }, singleLine = true,
+            placeholder = { Text(t("servers_search"), color = VpnColors.TextTertiary, fontSize = 14.sp) },
+            trailingIcon = { Icon(AppIcons.Search, contentDescription = null, tint = Color.White) },
+            modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(50),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = Neon.Mint.copy(alpha = .6f),
+                unfocusedBorderColor = Neon.CardBorder,
+                focusedContainerColor = Color(0xFF14261B),
+                unfocusedContainerColor = Color(0xFF14261B)
             )
+        )
+        Spacer(Modifier.height(RedSpace.S))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            ServerAction(t(if (RedShiftState.isPingingServers) "servers_pinging" else "cd_ping_all"), AppIcons.NetworkPing, Modifier.weight(1f), enabled = !RedShiftState.isPingingServers) { RedShiftState.pingAllServers() }
+            ServerAction(t("cd_sort_by_ping"), AppIcons.Sort, Modifier.weight(1f), active = sortByPing) { RedShiftState.setSortByPingEnabled(!sortByPing) }
+        }
+        Spacer(Modifier.height(RedSpace.S))
+        if (RedShiftState.subscriptionUrls.isNotEmpty()) {
+            TextButton(onClick = { RedShiftState.refreshSubscriptions() }, enabled = !RedShiftState.isRefreshingSubscriptions && !RedShiftState.isImporting) {
+                Icon(AppIcons.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(if (RedShiftState.isRefreshingSubscriptions) t("subscription_refreshing") else t("refresh_all_subscriptions"), fontSize = 12.sp)
+            }
             RedShiftState.subscriptionRefreshMessage?.let { message ->
                 Spacer(Modifier.height(RedSpace.Xs))
                 Text(message, style = RedType.Caption, color = VpnColors.TextSecondary)
@@ -122,32 +142,18 @@ fun ServersScreen() {
         if (servers.isEmpty()) {
             EmptyServers(onAddSubscription = { showImportSheet = true })
         } else {
-            if (autoSelectionCandidates(servers).isNotEmpty()) {
-                GradientButton(
-                    text = t(if (selectedId == AUTO_SERVER_ID) "smart_auto_selected" else "smart_auto_name"),
-                    icon = AppIcons.NetworkPing,
-                    onClick = {
-                        RedShiftState.selectServer(AUTO_SERVER_ID)
-                        RedShiftState.restartConnection()
-                    }
-                )
-                Spacer(Modifier.height(RedSpace.Xs))
-                Text(t("smart_auto_desc"), style = RedType.Caption, color = VpnColors.TextSecondary)
-                Spacer(Modifier.height(RedSpace.M))
-            }
-            Text(
-                text = t("delete_server_hint"),
-                style = RedType.Caption,
-                color = VpnColors.TextTertiary
-            )
-            sections.forEach { (section, list) ->
+            if (filteredServers.isEmpty()) Text(t("servers_no_matches"), color = VpnColors.TextSecondary, modifier = Modifier.padding(vertical = 20.dp))
+            sections.forEachIndexed { sectionIndex, (section, list) ->
                 Spacer(Modifier.height(RedSpace.M))
                 SectionTitle(text = "${t(section.titleKey)} (${list.size})")
                 Spacer(Modifier.height(RedSpace.Xs))
-                GlassSurface(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 0.dp, vertical = RedSpace.Xs)
-                ) {
+                Column(Modifier.fillMaxWidth()) {
+                    if (sectionIndex == 0 && search.isBlank() && autoSelectionCandidates(servers).isNotEmpty()) {
+                        AutoServerRow(active = selectedId == AUTO_SERVER_ID, onInfo = { showAutoInfo = true }) {
+                            RedShiftState.selectServer(AUTO_SERVER_ID)
+                            RedShiftState.restartConnection()
+                        }
+                    }
                     list.forEachIndexed { index, server ->
                         ServerRow(
                             server = server,
@@ -171,6 +177,17 @@ fun ServersScreen() {
         Spacer(Modifier.height(RedSpace.M))
     }
 
+    if (showAutoInfo) {
+        AlertDialog(
+            onDismissRequest = { showAutoInfo = false },
+            title = { Text(t("servers_auto_info")) },
+            text = { Text(t("servers_auto_explain")) },
+            confirmButton = { TextButton(onClick = { showAutoInfo = false }) { Text(t("done")) } },
+            containerColor = VpnColors.Background,
+            titleContentColor = VpnColors.TextPrimary,
+            textContentColor = VpnColors.TextSecondary
+        )
+    }
     if (showImportSheet) {
         ImportSubscriptionSheet(onDismissRequest = { showImportSheet = false })
     }
@@ -200,6 +217,43 @@ fun ServersScreen() {
             }
         )
     }
+}
+
+@Composable
+private fun ServerAction(label: String, icon: ImageVector, modifier: Modifier = Modifier, active: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
+    Row(modifier.clip(RoundedCornerShape(14.dp)).background(if (active) VpnColors.SuccessSoft else VpnColors.GlassFillStrong)
+        .clickable(enabled = enabled, onClick = onClick).padding(horizontal = 10.dp, vertical = 11.dp),
+        horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, contentDescription = null, tint = VpnColors.Accent, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(label, color = VpnColors.TextPrimary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun AutoServerRow(active: Boolean, onInfo: () -> Unit, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(if (active) VpnColors.SuccessSoft else Color.Transparent)
+        .clickable(onClick = onClick).padding(horizontal = RedSpace.M, vertical = RedSpace.S), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(40.dp).clip(CircleShape).background(Neon.MintSoft).border(1.dp, Neon.Mint.copy(alpha = .5f), CircleShape), contentAlignment = Alignment.Center) {
+            Icon(AppIcons.Route, contentDescription = null, tint = Neon.Mint, modifier = Modifier.size(20.dp))
+        }
+        Spacer(Modifier.width(RedSpace.S))
+        Column(Modifier.weight(1f)) {
+            val activeName = RedShiftState.autoActiveServerId?.let { id -> RedShiftState.servers.find { it.id == id }?.name }
+            Text(t("servers_auto_title"), color = VpnColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+            Text(if (active && activeName != null) "→ $activeName" else t("servers_auto_subtitle"), color = Neon.Muted, fontSize = 12.sp,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        IconButton(onClick = onInfo, modifier = Modifier.size(40.dp)) {
+            Icon(AppIcons.Info, contentDescription = t("servers_auto_info"), tint = VpnColors.TextSecondary, modifier = Modifier.size(19.dp))
+        }
+        SelectionDot(active)
+    }
+}
+
+@Composable
+private fun SelectionDot(selected: Boolean) {
+    NeonRadio(selected)
 }
 
 /** Placeholder shown when there is not a single server yet (§8.2). */
@@ -265,7 +319,7 @@ private fun ServerRow(
                 .fillMaxWidth()
                 .heightIn(min = RedSize.ServerRow)
                 .clip(RoundedCornerShape(RedRadius.Small))
-                .background(if (isActive) VpnColors.SuccessSoft else Color.Transparent)
+                .background(if (isActive) Neon.MintSoft.copy(alpha = .12f) else Color.Transparent)
                 .combinedClickable(
                     onClick = onClick,
                     onLongClick = onLongClick
@@ -273,13 +327,13 @@ private fun ServerRow(
                 .padding(horizontal = RedSpace.M, vertical = RedSpace.S),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            ru.redpillcloud.redshift.ui.components.ServerIcon(active = isActive, flag = RedShiftState.serverFlag(server))
+            FlagBadge(RedShiftState.serverFlag(server), size = 40.dp, active = isActive)
             Spacer(Modifier.width(RedSpace.S))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = server.name,
-                    style = RedType.BodyMedium,
-                    color = VpnColors.TextPrimary,
+                    text = server.name.replace(Regex("^[\\x{1F1E6}-\\x{1F1FF}]{2}\\s*"), "").ifBlank { server.name },
+                    color = Color.White,
+                    fontSize = 16.sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -290,23 +344,25 @@ private fun ServerRow(
                 ) {
                     ProtocolPill(protocol = server.protocol)
                     if (isActive) {
-                        Text(t("server_active"), style = RedType.CaptionMedium, color = VpnColors.Success)
+                        Text(t(if (RedShiftState.connectionState == ConnectionState.CONNECTED) "server_active" else "server_selected"), style = RedType.CaptionMedium, color = VpnColors.Success)
                     } else {
                         PingPill(latencyMs = server.latency)
                     }
                 }
             }
-            IconButton(onClick = onLongClick, modifier = Modifier.size(36.dp)) {
-                Icon(AppIcons.Delete, contentDescription = t("delete_server"), tint = VpnColors.TextTertiary, modifier = Modifier.size(19.dp))
+            SignalBars(server.latency)
+            IconButton(onClick = onLongClick, modifier = Modifier.size(34.dp)) {
+                Icon(AppIcons.Delete, contentDescription = t("delete_server"), tint = VpnColors.TextTertiary.copy(alpha = .7f), modifier = Modifier.size(17.dp))
             }
+            SelectionDot(isActive)
         }
 
         if (showDivider) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 68.dp)
-                    .height(0.5.dp)
+                    .padding(start = 16.dp, end = 16.dp)
+                    .height(1.dp)
                     .background(VpnColors.Divider)
             )
         }

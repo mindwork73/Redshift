@@ -110,6 +110,11 @@ object RedShiftState {
     private var scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private var timerJob: Job? = null
     private var connectivityJob: Job? = null
+    private var autoFailoverJob: Job? = null
+
+    /** Server automatic selection currently routes through (null when not in automatic mode). */
+    var autoActiveServerId by mutableStateOf<String?>(null)
+        private set
     private val underlyingNetworkChanges = kotlinx.coroutines.flow.MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     private val recoveryPolicy = ru.redpillcloud.redshift.service.TunnelRecoveryPolicy()
     @Volatile private var recoveringTunnel = false
@@ -530,12 +535,16 @@ private fun loadCachedServers() {
         }
     }
 
+    var isPingingServers by mutableStateOf(false)
+        private set
+
     fun pingAllServers() {
+        if (isPingingServers) return
+        isPingingServers = true
         val snapshot = servers.toList()
         scope.launch(Dispatchers.IO) {
-            // Fetched in parallel with the pings: by the time the auto-select below runs
-            // the metric is usually ready, and if it is not (API down, first launch) the
-            // map simply stays empty and the choice falls back to ping only.
+          try {
+            // Load estimates are also used by Ghostlane's existing failover ordering.
             val loadDeferred = async { apiClient.getLoad() }
             for (server in snapshot) {
                 // This runs off the main thread while an import may rebuild the list. Iterating the
@@ -567,26 +576,11 @@ private fun loadCachedServers() {
                 serverLoad = score
             }
             debugLog("load scores=$score")
-            if (autoSelectBestServer && selectedServerId != AUTO_SERVER_ID && connectionState != ConnectionState.CONNECTED) {
-                val best = pickAutoServer(servers.toList().filter { it.latency > 0 })
-                if (best != null) {
-                    kotlinx.coroutines.withContext(Dispatchers.Main) {
-                        // Do not steal an in-progress user selection while connecting.
-                        if (connectionState != ConnectionState.CONNECTING) {
-                            debugLog("auto-select ${best.name} load=${serverLoad[loadKeyFor(best)]} ping=${best.latency}")
-                            selectServer(best.id)
-                        }
-                    }
-                }
-            }
+          } finally {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) { isPingingServers = false }
+          }
         }
     }
-
-    /** Lowest score wins; ping breaks ties. */
-    private fun pickAutoServer(candidates: List<Server>): Server? =
-        candidates.minWithOrNull(compareBy({ loadScore(it) }, { it.latency }))
-
-    private fun loadScore(s: Server): Int = loadScoreOf(s, serverLoad)
 
     fun isOlcrtcServer(s: Server?): Boolean = isOlcrtcProtocol(s)
 
@@ -729,6 +723,12 @@ private fun loadCachedServers() {
 
     fun getSelectedServer(): Server? {
         if (selectedServerId == AUTO_SERVER_ID && autoSelectionCandidates(servers.toList()).isNotEmpty()) {
+            // While connected, show where automatic selection actually routes (name, flag and
+            // map position of that server), keeping the AUTO id so selection logic is unchanged.
+            val active = autoActiveServerId?.let { id -> servers.find { it.id == id } }
+            if (active != null && connectionState == ConnectionState.CONNECTED) {
+                return active.copy(id = AUTO_SERVER_ID, name = "${t("smart_auto_name")} · ${active.name}")
+            }
             return Server(id = AUTO_SERVER_ID, flag = "", name = t("smart_auto_name"), protocol = "AUTO", address = "", port = 0)
         }
         return servers.find { it.id == selectedServerId }
@@ -843,6 +843,7 @@ private fun loadCachedServers() {
 
     fun onSystemVpnRevoked() {
         connectivityJob?.cancel()
+        autoFailoverJob?.cancel(); autoActiveServerId = null
         connectivityStatus = ConnectivityStatus.NOT_CHECKED
         isSwitchingServer = false
         switchToken++
@@ -866,6 +867,7 @@ private fun loadCachedServers() {
 
     private fun disconnectVpnInternal() {
         connectivityJob?.cancel()
+        autoFailoverJob?.cancel(); autoActiveServerId = null
         connectivityStatus = ConnectivityStatus.NOT_CHECKED
         debugLog("disconnect state=$connectionState")
         isSwitchingServer = false
@@ -875,6 +877,7 @@ private fun loadCachedServers() {
 
     private fun stopVpnInternal(restartAfterStop: Boolean, restartToken: Long) {
         connectivityJob?.cancel()
+        autoFailoverJob?.cancel(); autoActiveServerId = null
         connectivityJob = null
         connectivityStatus = ConnectivityStatus.NOT_CHECKED
         debugLog("stop gen=${vpnGeneration + 1} restart=$restartAfterStop token=$restartToken")
@@ -1033,7 +1036,8 @@ private fun loadCachedServers() {
     ): Boolean {
         val sub = server.toSubServer()
         val automatic = server.id == AUTO_SERVER_ID
-        val autoCandidates = if (automatic) autoSelectionCandidates(servers.toList()).map { it.toSubServer() } else emptyList()
+        val autoOrdered = if (automatic) ru.redpillcloud.redshift.service.autoSelectionOrder(servers.toList()) else emptyList()
+        val autoCandidates = autoOrdered.map { it.toSubServer() }
         if (automatic && autoCandidates.isEmpty()) {
             vpnError = "invalid-profile"
             return false
@@ -1153,6 +1157,7 @@ private fun loadCachedServers() {
         lastConnectivityDetails = "pending"
         recordConnectivity("tunnel_started probe_pending")
         connectivityJob?.cancel()
+        autoFailoverJob?.cancel(); autoActiveServerId = null
         connectivityJob = scope.launch {
             while (isActive && gen == vpnGeneration && connectionState == ConnectionState.CONNECTED) {
                 val firstProbe = TunnelConnectivity.checkDetailed()
@@ -1205,10 +1210,35 @@ private fun loadCachedServers() {
                 if (changed) delay(5_000)
             }
         }
+        if (automatic) startAutoFailover(autoOrdered, gen)
         debugLog("setting CONNECTED")
         totalDataUsedMb = 0.0
         startSessionTimer()
         return true
+    }
+
+    /** Drives the core's selector group: sticky, priority-ordered failover (see AutoFailover). */
+    private fun startAutoFailover(ordered: List<Server>, gen: Long) {
+        autoFailoverJob?.cancel()
+        val tags = ordered.indices.map { "redshift-auto-$it" }
+        val byTag = tags.zip(ordered).toMap()
+        val reserve = byTag.filterValues { ru.redpillcloud.redshift.service.isReserveServer(it) }.keys
+        autoActiveServerId = ordered.firstOrNull()?.id
+        autoFailoverJob = scope.launch {
+            val failover = ru.redpillcloud.redshift.service.AutoFailover(SingBoxConfigGenerator.AUTO_OUTBOUND_TAG, tags, reserve)
+            delay(1_500)
+            var tick = 0
+            while (isActive && gen == vpnGeneration && connectionState == ConnectionState.CONNECTED) {
+                val before = failover.current
+                if (before == null) failover.pickBest() else failover.tick(tryLeaveReserve = tick % 10 == 0)
+                failover.current?.let { tag ->
+                    autoActiveServerId = byTag[tag]?.id
+                    if (tag != before) debugLog("auto: route -> ${byTag[tag]?.name ?: tag}")
+                }
+                tick++
+                delay(if (failover.current == null) 10_000 else 30_000)
+            }
+        }
     }
 
     private fun teardownFailedAttempt() {

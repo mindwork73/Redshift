@@ -2,6 +2,7 @@ package ru.redpillcloud.redshift.ui.settings
 
 import ru.redpillcloud.redshift.model.Subscription
 import ru.redpillcloud.redshift.model.RoutingMode
+import ru.redpillcloud.redshift.model.ConnectionState
 import android.content.Intent
 import android.net.Uri
 import ru.redpillcloud.redshift.ui.icons.AppIcons
@@ -16,6 +17,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -31,6 +35,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -39,6 +47,7 @@ import ru.redpillcloud.redshift.ui.LocalizationState
 import ru.redpillcloud.redshift.ui.RedShiftState
 import ru.redpillcloud.redshift.ui.UiText
 import ru.redpillcloud.redshift.ui.components.GlassSurface
+import ru.redpillcloud.redshift.ui.components.Neon
 import ru.redpillcloud.redshift.ui.components.GradientButton
 import ru.redpillcloud.redshift.ui.components.GlassSheet
 import ru.redpillcloud.redshift.ui.components.ImportSubscriptionSheet
@@ -86,10 +95,13 @@ fun SettingsScreen(onOpenSplitApps: () -> Unit = {}) {
     var showLanguageSheet by remember { mutableStateOf(false) }
     var showResetDialog by remember { mutableStateOf(false) }
     var showDomainSheet by remember { mutableStateOf(false) }
+    var showKillSwitchDialog by remember { mutableStateOf(false) }
     val screenContext = LocalContext.current
 
     Screen(scrollable = true) {
         ScreenHeader(title = t("nav_settings"))
+        Spacer(Modifier.height(RedSpace.M))
+        SettingsStatusCard()
         Spacer(Modifier.height(RedSpace.L))
 
         // ── 1. Subscription ──
@@ -144,14 +156,7 @@ fun SettingsScreen(onOpenSplitApps: () -> Unit = {}) {
                 subtitle = t("kill_switch_hint"),
                 leadingIcon = AppIcons.Lock,
                 showChevron = true,
-                onClick = {
-                    runCatching {
-                        screenContext.startActivity(
-                            android.content.Intent(android.provider.Settings.ACTION_VPN_SETTINGS)
-                                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                        )
-                    }
-                }
+                onClick = { showKillSwitchDialog = true }
             )
         }
 
@@ -199,14 +204,6 @@ fun SettingsScreen(onOpenSplitApps: () -> Unit = {}) {
                 checked = RedShiftState.blockAds,
                 onCheckedChange = { RedShiftState.applyBlockAds(it) },
                 leadingIcon = AppIcons.Shield
-            )
-            ToggleRow(
-                title = t("auto_select_best"),
-                subtitle = t("auto_select_best_desc"),
-                checked = RedShiftState.autoSelectBestServer,
-                onCheckedChange = { RedShiftState.setAutoSelectBest(it) },
-                leadingIcon = AppIcons.NetworkPing,
-                showDivider = false
             )
         }
 
@@ -409,6 +406,18 @@ fun SettingsScreen(onOpenSplitApps: () -> Unit = {}) {
         Spacer(Modifier.height(RedSpace.M))
     }
 
+    if (showKillSwitchDialog) {
+        AlertDialog(
+            onDismissRequest = { showKillSwitchDialog = false },
+            title = { Text(t("kill_switch")) },
+            text = { Text(t("kill_switch_explain")) },
+            confirmButton = { TextButton(onClick = {
+                showKillSwitchDialog = false
+                runCatching { screenContext.startActivity(Intent(android.provider.Settings.ACTION_VPN_SETTINGS)) }
+            }) { Text(t("open_android_settings")) } },
+            dismissButton = { TextButton(onClick = { showKillSwitchDialog = false }) { Text(t("cancel")) } }
+        )
+    }
     if (showSubscriptionSheet) {
         SubscriptionSheet(onDismissRequest = { showSubscriptionSheet = false })
     }
@@ -443,6 +452,29 @@ fun SettingsScreen(onOpenSplitApps: () -> Unit = {}) {
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun SettingsStatusCard() {
+    val state = RedShiftState.connectionState
+    val status = when (state) {
+        ConnectionState.CONNECTED -> t("connected")
+        ConnectionState.CONNECTING -> t("connecting")
+        ConnectionState.DISCONNECTED -> t("disconnected")
+    }
+    val shape = RoundedCornerShape(20.dp)
+    Row(Modifier.fillMaxWidth().clip(shape)
+        .background(Brush.horizontalGradient(listOf(Color(0xFF1C4E31), Color(0xFF0D2919))))
+        .border(1.dp, Neon.Mint.copy(alpha = .22f), shape).padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Icon(AppIcons.Shield, contentDescription = null, tint = Neon.Mint, modifier = Modifier.size(24.dp))
+        Spacer(Modifier.width(12.dp))
+        androidx.compose.foundation.layout.Column(Modifier.weight(1f)) {
+            Text(t("section_connection"), color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+            Text(status, color = Neon.Muted, fontSize = 12.sp)
+        }
+        Box(Modifier.size(8.dp).background(if (state == ConnectionState.CONNECTED) Neon.Mint else Neon.Muted, androidx.compose.foundation.shape.CircleShape))
     }
 }
 

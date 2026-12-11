@@ -11,6 +11,9 @@ import ru.redpillcloud.redshift.service.AUTO_SERVER_ID
 import ru.redpillcloud.redshift.service.SingBoxConfigGenerator
 import ru.redpillcloud.redshift.service.SubServer
 import ru.redpillcloud.redshift.service.autoSelectionCandidates
+import ru.redpillcloud.redshift.service.autoSelectionOrder
+import ru.redpillcloud.redshift.service.AutoFailover
+import kotlinx.coroutines.runBlocking
 import ru.redpillcloud.redshift.ui.RedShiftState
 
 @RunWith(RobolectricTestRunner::class)
@@ -25,14 +28,14 @@ class AutomaticSelectionTest {
         val awg = tls.copy(id = "three", protocol = "AmneziaWG", privateKey = wgKey, serverPublicKey = wgKey)
         val config = JSONObject(generator.generateAutoConfig(listOf(tls, hy2, awg), routingMode = "global"))
         val outbounds = config.getJSONArray("outbounds")
-        val group = (0 until outbounds.length()).map { outbounds.getJSONObject(it) }.first { it.optString("type") == "urltest" }
+        val group = (0 until outbounds.length()).map { outbounds.getJSONObject(it) }.first { it.optString("type") == "selector" }
         assertEquals("redshift-auto", group.getString("tag"))
         assertEquals(3, group.getJSONArray("outbounds").length())
         assertEquals("hysteria2", outbounds.getJSONObject(1).getString("type"))
         assertEquals("wireguard", config.getJSONArray("endpoints").getJSONObject(0).getString("type"))
         assertEquals("redshift-auto", config.getJSONObject("route").getString("final"))
         assertEquals("redshift-auto", config.getJSONObject("dns").getJSONArray("servers").getJSONObject(0).getString("detour"))
-        assertEquals("https://1.1.1.1/cdn-cgi/trace", group.getString("url"))
+        assertEquals("redshift-auto-0", group.getString("default"))
         // Optional integration check against the same released core version as the app.
         val core = System.getenv("REDSHIFT_TEST_CORE")
         if (!core.isNullOrBlank()) {
@@ -56,6 +59,39 @@ class AutomaticSelectionTest {
         val badWg = awg.copy(id = "bad-wg", subPrivateKey = "invalid")
         val badPsk = awg.copy(id = "bad-psk", subPresharedKey = "invalid")
         assertEquals(listOf("t", "w", "h"), autoSelectionCandidates(listOf(base, awg, hy2, ghost, invalid, badWg, badPsk)).map { it.id })
+    }
+
+    @Test fun reserveEntriesAreTriedLast() {
+        val base = Server(id = "a", name = "⚡ Авто", flag = "", protocol = "Trojan", address = "192.0.2.1", port = 443, subPassword = "secret")
+        val slow = base.copy(id = "slow", name = "\uD83D\uDC22 Авто резерв")
+        val city = base.copy(id = "city", name = "🇳🇱 Амстердам")
+        assertEquals(listOf("a", "city", "slow"), autoSelectionOrder(listOf(base, slow, city)).map { it.id })
+    }
+
+    private class FakeApi(val alive: MutableSet<String>) : AutoFailover.Api {
+        var selected: String? = null
+        override suspend fun delay(tag: String) = if (tag in alive) 100 else null
+        override suspend fun select(group: String, tag: String): Boolean { selected = tag; return true }
+    }
+
+    @Test fun failoverIsStickyAndFollowsPriority() = runBlocking {
+        val api = FakeApi(mutableSetOf("b", "c", "r"))
+        val failover = AutoFailover("auto", listOf("a", "b", "c", "r"), setOf("r"), api)
+        assertEquals("b", failover.pickBest())          // first working in order, not fastest
+        api.alive.add("a")
+        assertFalse(failover.tick())                     // b still works: stay, even though a is back
+        assertEquals("b", failover.current)
+        api.alive.remove("b")
+        assertFalse(failover.tick())                     // one failure is tolerated
+        assertTrue(failover.tick())                      // second failure switches
+        assertEquals("a", failover.current)
+        api.alive.clear(); api.alive.add("r")
+        failover.tick(); failover.tick()
+        assertEquals("r", failover.current)              // only the reserve is left
+        api.alive.add("c")
+        assertFalse(failover.tick(tryLeaveReserve = false))
+        assertTrue(failover.tick(tryLeaveReserve = true)) // leaves the reserve when allowed
+        assertEquals("c", api.selected)
     }
 
     @Test fun subscriptionRowsCannotBeDeletedIndividually() {

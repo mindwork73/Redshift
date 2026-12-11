@@ -48,7 +48,7 @@ fun SectionTitle(
     Text(
         text = text,
         style = RedType.CaptionMedium,
-        color = VpnColors.TextTertiary,
+        color = Color(0xFF72F7B5).copy(alpha = .8f),
         modifier = modifier.padding(start = RedSpace.Xxs)
     )
 }
@@ -64,7 +64,7 @@ fun RowDivider(
             .fillMaxWidth()
             .padding(start = startIndent)
             .height(0.5.dp)
-            .background(VpnColors.Divider)
+            .background(Color(0x2665F7A0))
     )
 }
 

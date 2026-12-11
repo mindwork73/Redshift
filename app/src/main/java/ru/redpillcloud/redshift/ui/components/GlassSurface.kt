@@ -107,15 +107,15 @@ fun GlassIconBubble(
     Box(
         modifier = modifier
             .size(size)
-            .clip(CircleShape)
-            .background(VpnColors.GlassFillStrong)
-            .border(width = 0.75.dp, color = VpnColors.GlassBorder, shape = CircleShape),
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0xFF173B27))
+            .border(width = 0.75.dp, color = Color(0x335BFF98), shape = RoundedCornerShape(14.dp)),
         contentAlignment = Alignment.Center
     ) {
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint = tint,
+            tint = if (tint == VpnColors.TextPrimary) Color(0xFF72F7B5) else tint,
             modifier = Modifier.size(size * 0.5f)
         )
     }
@@ -160,8 +160,8 @@ private fun rememberGlassChrome(shape: Shape): Modifier {
         .background(
             brush = Brush.verticalGradient(
                 colors = listOf(
-                    Color(0xFFDAFFED).copy(alpha = 0.105f),
-                    Color(0xFF91D4AF).copy(alpha = 0.035f)
+                    Color(0xFF173B27).copy(alpha = 0.88f),
+                    Color(0xFF0B2115).copy(alpha = 0.96f)
                 )
             ),
             shape = shape
@@ -169,7 +169,7 @@ private fun rememberGlassChrome(shape: Shape): Modifier {
         .border(
             width = 0.7.dp,
             brush = Brush.verticalGradient(
-                colors = listOf(VpnColors.GlassBorderTop, VpnColors.GlassBorder)
+                colors = listOf(Color(0x5565F7A0), Color(0x2272F7B5))
             ),
             shape = shape
         )
@@ -200,9 +200,9 @@ private fun BoxScope.GlassGlint(visible: Boolean) {
 @Composable
 fun ServerIcon(active: Boolean, flag: String, modifier: Modifier = Modifier) {
     Box(
-        modifier = modifier.size(38.dp).clip(RoundedCornerShape(13.dp))
+        modifier = modifier.size(42.dp).clip(CircleShape)
             .background(if (active) VpnColors.SuccessSoft else VpnColors.GlassFillStrong)
-            .border(0.7.dp, VpnColors.GlassBorder, RoundedCornerShape(13.dp)),
+            .border(0.7.dp, VpnColors.GlassBorder, CircleShape),
         contentAlignment = Alignment.Center
     ) {
         if (flag.codePoints().filter { it in 0x1F1E6..0x1F1FF }.count() == 2L) {

@@ -12,20 +12,20 @@ import androidx.compose.ui.graphics.Color
  */
 
 // ─── Scene background ───
-val Background = Color(0xFF080D0B)
-val BackgroundGradientTop = Color(0xFF102019)
-val BackgroundGradientBottom = Color(0xFF080D0B)
+val Background = Color(0xFF06110B)
+val BackgroundGradientTop = Color(0xFF102A1B)
+val BackgroundGradientBottom = Color(0xFF06110B)
 
 // ─── Glass surfaces ───
-val GlassFill = Color(0x12FFFFFF) // white, alpha 0.07
-val GlassFillStrong = Color(0x1CFFFFFF) // white, alpha 0.11
+val GlassFill = Color(0x1A5F9E75)
+val GlassFillStrong = Color(0x285F9E75)
 val GlassBorder = Color(0x29FFFFFF) // white, alpha 0.16
 val GlassBorderTop = Color(0x47FFFFFF) // white, alpha 0.28
 
 // ─── Text ───
 val TextPrimary = Color(0xFFFFFFFF)
-val TextSecondary = Color(0xFFA2A2AF)
-val TextTertiary = Color(0xFF6E6E78)
+val TextSecondary = Color(0xFFAABCB0)
+val TextTertiary = Color(0xFF7E9586)
 
 // ─── Accent ("red pill") ───
 val Accent = Color(0xFF72F7B5)

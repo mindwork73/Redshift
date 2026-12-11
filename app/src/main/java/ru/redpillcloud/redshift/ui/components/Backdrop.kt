@@ -129,7 +129,7 @@ fun SceneBackdrop(
             } else {
                 Box(
                     modifier = Modifier.fillMaxSize().background(
-                        Brush.verticalGradient(listOf(Color(0xFF0E1915), Color(0xFF0A100E), Color(0xFF070B0A)))
+                        Brush.verticalGradient(listOf(Color(0xFF102A1B), Color(0xFF0A1A10), Color(0xFF06110B)))
                     )
                 )
                 Box(
