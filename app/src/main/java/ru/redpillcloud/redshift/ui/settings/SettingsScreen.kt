@@ -1,11 +1,24 @@
 package ru.redpillcloud.redshift.ui.settings
 
 import ru.redpillcloud.redshift.model.Subscription
+import ru.redpillcloud.redshift.service.SubscriptionRecovery
 import ru.redpillcloud.redshift.model.RoutingMode
 import ru.redpillcloud.redshift.model.ConnectionState
 import android.content.Intent
 import android.net.Uri
+import android.os.PowerManager
+import android.provider.Settings
+import androidx.compose.runtime.DisposableEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import ru.redpillcloud.redshift.ui.icons.AppIcons
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.runtime.LaunchedEffect
+import ru.redpillcloud.redshift.service.DiagnosticExporter
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -97,6 +110,19 @@ fun SettingsScreen(onOpenSplitApps: () -> Unit = {}) {
     var showDomainSheet by remember { mutableStateOf(false) }
     var showKillSwitchDialog by remember { mutableStateOf(false) }
     val screenContext = LocalContext.current
+    var reportOpen by remember { mutableStateOf(false) }
+    var preview by remember { mutableStateOf<DiagnosticExporter.Preview?>(null) }
+    var previewFailed by remember { mutableStateOf(false) }
+    fun openReport() {
+        if (RedShiftState.reportStatus == "sending" || reportOpen) return
+        previewFailed = false
+        preview = null
+        reportOpen = true
+    }
+    fun closeReport() {
+        reportOpen = false
+        preview = null
+    }
 
     Screen(scrollable = true) {
         ScreenHeader(title = t("nav_settings"))
@@ -126,6 +152,7 @@ fun SettingsScreen(onOpenSplitApps: () -> Unit = {}) {
             ListItem(
                 title = t("import_title"),
                 subtitle = t("import_hint"),
+                wrapLabels = true,
                 leadingIcon = AppIcons.SdStorage,
                 showChevron = true,
                 onClick = { showImportSheet = true }
@@ -148,12 +175,14 @@ fun SettingsScreen(onOpenSplitApps: () -> Unit = {}) {
                 leadingIcon = AppIcons.Refresh,
                 showDivider = true
             )
+            BackgroundPowerRow()
             // Kill switch is the system Always-on VPN with "Block connections without VPN":
             // Android itself drops traffic while the tunnel is down, so it cannot be bypassed
             // by a crash of the app. This row opens the system VPN screen where it is enabled.
             ListItem(
                 title = t("kill_switch"),
                 subtitle = t("kill_switch_hint"),
+                wrapLabels = true,
                 leadingIcon = AppIcons.Lock,
                 showChevron = true,
                 onClick = { showKillSwitchDialog = true }
@@ -357,7 +386,7 @@ fun SettingsScreen(onOpenSplitApps: () -> Unit = {}) {
                 trailingText = BuildConfig.VERSION_NAME,
                 leadingIcon = AppIcons.Info,
                 showDivider = true,
-                onClick = { ru.redpillcloud.redshift.service.DiagnosticExporter.share(screenContext) }
+                onClick = { openReport() }
             )
             ListItem(
                 title = t("check_updates"),
@@ -375,11 +404,6 @@ fun SettingsScreen(onOpenSplitApps: () -> Unit = {}) {
                     }
                 }
             )
-            // Same bundle as tapping the version row, but stated outright: a support
-            // request is almost always "here is what my device did", so the export must
-            // be findable without knowing the version row is tappable.
-            // One tap sends the masked bundle straight to support (the user only has to
-            // tell support the report number). If the upload fails, the share sheet opens.
             val report = RedShiftState.reportStatus
             ListItem(
                 title = t("send_report"),
@@ -392,7 +416,7 @@ fun SettingsScreen(onOpenSplitApps: () -> Unit = {}) {
                 },
                 leadingIcon = AppIcons.Share,
                 showDivider = true,
-                onClick = { RedShiftState.sendDiagnosticReport(screenContext) }
+                onClick = { openReport() }
             )
             ListItem(
                 title = t("support"),
@@ -404,6 +428,42 @@ fun SettingsScreen(onOpenSplitApps: () -> Unit = {}) {
         }
 
         Spacer(Modifier.height(RedSpace.M))
+    }
+
+    if (reportOpen) {
+        LaunchedEffect(Unit) {
+            val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                DiagnosticExporter.prepare(screenContext.applicationContext)
+            }
+            preview = result
+            previewFailed = result == null
+        }
+        val snapshot = preview
+        AlertDialog(
+            onDismissRequest = { closeReport() },
+            title = { Text(t("report_preview")) },
+            text = {
+                Column(Modifier.fillMaxWidth().heightIn(max = 400.dp).verticalScroll(rememberScrollState())) {
+                    if (snapshot == null) {
+                        Text(t(if (previewFailed) "report_error" else "report_wait"))
+                    } else {
+                        Text(t("report_privacy"))
+                        TextButton(onClick = {
+                            if (DiagnosticExporter.share(screenContext, snapshot)) closeReport()
+                            else android.widget.Toast.makeText(screenContext, t("report_error"), android.widget.Toast.LENGTH_SHORT).show()
+                        }) { Text(t("report_share")) }
+                        Text(snapshot.text, fontSize = 12.sp, lineHeight = 17.sp,
+                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = snapshot != null, onClick = {
+                    snapshot?.let { closeReport(); RedShiftState.sendDiagnosticReport(it) }
+                }) { Text(t("report_send")) }
+            },
+            dismissButton = { TextButton(onClick = { closeReport() }) { Text(t("cancel")) } }
+        )
     }
 
     if (showKillSwitchDialog) {
@@ -455,6 +515,45 @@ fun SettingsScreen(onOpenSplitApps: () -> Unit = {}) {
     }
 }
 
+// A cold start may be restoring the installer. Only ask about power on an explicit tap.
+@Composable
+internal fun BackgroundPowerRow() {
+    val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    fun exempt() = runCatching {
+        context.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(context.packageName) == true
+    }.getOrDefault(false)
+    var allowed by remember(context) { mutableStateOf(exempt()) }
+    var failed by remember { mutableStateOf(false) }
+    DisposableEffect(lifecycle, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) allowed = exempt()
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    ListItem(
+        title = t("background_power"),
+        wrapLabels = true,
+        subtitle = t(when {
+            allowed -> "background_power_allowed"
+            failed -> "background_power_error"
+            else -> "background_power_hint"
+        }),
+        leadingIcon = AppIcons.PowerSettingsNew,
+        showChevron = true,
+        showDivider = true,
+        onClick = {
+            val packageUri = Uri.fromParts("package", context.packageName, null)
+            val action = if (exempt()) Settings.ACTION_APPLICATION_DETAILS_SETTINGS
+                else Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS
+            failed = runCatching { context.startActivity(Intent(action, packageUri)) }
+                .recoverCatching { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri)) }
+                .isFailure
+        }
+    )
+}
+
 @Composable
 private fun SettingsStatusCard() {
     val state = RedShiftState.connectionState
@@ -489,10 +588,11 @@ private fun SectionSpacer() {
  */
 @Composable
 private fun SubscriptionSheet(onDismissRequest: () -> Unit) {
-    var confirmRemoval by remember { mutableStateOf(false) }
     val plan = RedShiftState.subscriptionPlan
     val expiry = RedShiftState.subscriptionExpiry
     val url = RedShiftState.subscriptionUrl
+    var confirmRemoval by remember(url) { mutableStateOf(false) }
+    val legacy = SubscriptionRecovery.usesLegacyNumber(url)
     val importing = RedShiftState.isImporting || RedShiftState.isRefreshingSubscriptions
 
     GlassSheet(onDismissRequest = onDismissRequest, title = t("subscription")) {
@@ -500,13 +600,18 @@ private fun SubscriptionSheet(onDismissRequest: () -> Unit) {
             RedShiftState.subscriptionUrls.forEachIndexed { index, item ->
                 val host = runCatching { Uri.parse(item).host }.getOrNull().orEmpty()
                 TextButton(enabled = !importing, onClick = { RedShiftState.selectSubscription(item) }) {
-                    Text("${if (item == url) "✓ " else ""}${index + 1}. $host")
+                    val suffix = if (SubscriptionRecovery.usesLegacyNumber(item)) " · " + t("legacy_link_label") else ""
+                    Text("${if (item == url) "✓ " else ""}${index + 1}. $host$suffix")
                 }
             }
         }
         DetailRow(label = t("subscription_plan"), value = plan.ifBlank { DASH })
         DetailRow(label = t("subscription_expiry"), value = expiry.ifBlank { DASH })
         DetailRow(label = t("subscription_url"), value = shortenUrl(url))
+        if (legacy) {
+            Spacer(Modifier.height(RedSpace.S))
+            Text(t("legacy_link_help"), style = RedType.Caption, color = VpnColors.TextSecondary)
+        }
 
         RedShiftState.subscriptionRefreshMessage?.let { message ->
             Spacer(Modifier.height(RedSpace.S))
@@ -545,11 +650,16 @@ private fun SubscriptionSheet(onDismissRequest: () -> Unit) {
         AlertDialog(
             onDismissRequest = { confirmRemoval = false },
             title = { Text(t("subscription_remove")) },
-            text = { Text(t("subscription_remove_confirm")) },
+            text = {
+                val label = if (legacy) t("legacy_link_label") else t("subscription")
+                val position = RedShiftState.subscriptionUrls.indexOf(url)
+                val ordinal = if (position >= 0) " ${position + 1}" else ""
+                Text("$label$ordinal · ${shortenUrl(url)}\n\n${t("subscription_remove_confirm")}")
+            },
             confirmButton = {
                 TextButton(onClick = {
                     confirmRemoval = false
-                    RedShiftState.removeCurrentSubscription()
+                    if (url == RedShiftState.subscriptionUrl) RedShiftState.removeSubscription(url)
                 }) { Text(t("subscription_remove")) }
             },
             dismissButton = {

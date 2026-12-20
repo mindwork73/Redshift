@@ -54,12 +54,15 @@ import ru.redpillcloud.redshift.ui.components.GlassSurface
 import ru.redpillcloud.redshift.ui.components.GlassIconButton
 import ru.redpillcloud.redshift.ui.components.GradientButton
 import ru.redpillcloud.redshift.ui.components.ImportSubscriptionSheet
+import ru.redpillcloud.redshift.service.SubscriptionRecovery
 import ru.redpillcloud.redshift.ui.components.PingPill
 import ru.redpillcloud.redshift.ui.components.ProtocolPill
 import ru.redpillcloud.redshift.ui.components.Screen
 import ru.redpillcloud.redshift.ui.components.ScreenHeader
 import ru.redpillcloud.redshift.ui.components.SectionTitle
 import ru.redpillcloud.redshift.ui.t
+import ru.redpillcloud.redshift.ui.rememberAutoAction
+import ru.redpillcloud.redshift.service.isAutoChoice
 import ru.redpillcloud.redshift.service.AUTO_SERVER_ID
 import ru.redpillcloud.redshift.service.autoSelectionCandidates
 import ru.redpillcloud.redshift.ui.theme.RedRadius
@@ -80,6 +83,7 @@ fun ServersScreen() {
     var showAutoInfo by remember { mutableStateOf(false) }
 
     val servers = RedShiftState.servers.toList()
+    val chooseAuto = rememberAutoAction()
     val selectedId = RedShiftState.selectedServerId
     val sortByPing = RedShiftState.sortByPing
 
@@ -120,6 +124,10 @@ fun ServersScreen() {
         }
         Spacer(Modifier.height(RedSpace.S))
         if (RedShiftState.subscriptionUrls.isNotEmpty()) {
+            if (RedShiftState.subscriptionUrls.any(SubscriptionRecovery::usesLegacyNumber)) {
+                Text(t("legacy_link_help"), style = RedType.Caption, color = VpnColors.TextSecondary)
+                Spacer(Modifier.height(RedSpace.Xs))
+            }
             TextButton(onClick = { RedShiftState.refreshSubscriptions() }, enabled = !RedShiftState.isRefreshingSubscriptions && !RedShiftState.isImporting) {
                 Icon(AppIcons.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(8.dp))
@@ -149,10 +157,7 @@ fun ServersScreen() {
                 Spacer(Modifier.height(RedSpace.Xs))
                 Column(Modifier.fillMaxWidth()) {
                     if (sectionIndex == 0 && search.isBlank() && autoSelectionCandidates(servers).isNotEmpty()) {
-                        AutoServerRow(active = selectedId == AUTO_SERVER_ID, onInfo = { showAutoInfo = true }) {
-                            RedShiftState.selectServer(AUTO_SERVER_ID)
-                            RedShiftState.restartConnection()
-                        }
+                        AutoServerRow(active = selectedId.isAutoChoice(), onInfo = { showAutoInfo = true }, onClick = chooseAuto)
                     }
                     list.forEachIndexed { index, server ->
                         ServerRow(
@@ -241,7 +246,8 @@ private fun AutoServerRow(active: Boolean, onInfo: () -> Unit, onClick: () -> Un
         Column(Modifier.weight(1f)) {
             val activeName = RedShiftState.autoActiveServerId?.let { id -> RedShiftState.servers.find { it.id == id }?.name }
             Text(t("servers_auto_title"), color = VpnColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-            Text(if (active && activeName != null) "→ $activeName" else t("servers_auto_subtitle"), color = Neon.Muted, fontSize = 12.sp,
+            val hint = if (active && RedShiftState.selectedServerId == AUTO_SERVER_ID) t("auto_global") else t("servers_auto_subtitle")
+            Text(if (active && activeName != null) "→ $activeName" else hint, color = Neon.Muted, fontSize = 12.sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         IconButton(onClick = onInfo, modifier = Modifier.size(40.dp)) {

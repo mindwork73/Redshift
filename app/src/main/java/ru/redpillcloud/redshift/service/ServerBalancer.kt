@@ -121,7 +121,7 @@ internal fun loadScoreOf(s: Server, serverLoad: Map<String, Int>): Int {
 internal fun olcrtcFailoverOrder(selected: Server, all: List<Server>, serverLoad: Map<String, Int>): List<Server> {
     if (!isOlcrtcProtocol(selected)) return listOf(selected)
     val ranked = all
-        .filter { isOlcrtcProtocol(it) && it.id != selected.id }
+        .filter { isOlcrtcProtocol(it) && it.id != selected.id && it.subscriptionUrl == selected.subscriptionUrl }
         .sortedWith(compareBy({ loadScoreOf(it, serverLoad) }, { it.latency }))
     return listOf(selected) + ranked
 }

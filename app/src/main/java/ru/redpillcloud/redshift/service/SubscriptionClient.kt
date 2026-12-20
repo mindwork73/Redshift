@@ -47,7 +47,8 @@ data class SubscriptionResult(
     val servers: List<SubServer>,
     val error: String = "",
     val profileInfo: ProfileInfo? = null,
-    val failureCode: String = "none"
+    val failureCode: String = "none",
+    val supportCode: String? = null
 )
 
 data class ProfileInfo(
@@ -63,6 +64,7 @@ data class ProfileInfo(
 class SubscriptionClient(
     private val useVpnProxy: Boolean = false,
     private val proxyPort: Int = SingBoxManager.MIXED_PORT,
+    private val useReserve: Boolean = ru.redpillcloud.redshift.BuildConfig.SUBSCRIPTION_RESERVE,
 ) {
     private val client = OkHttpClient.Builder()
         .apply {
@@ -70,7 +72,8 @@ class SubscriptionClient(
         }
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
-        .followRedirects(true)
+        .callTimeout(35, TimeUnit.SECONDS)
+        .followRedirects(false)
         .build()
 
     suspend fun fetchSubscription(url: String): SubscriptionResult = withContext(Dispatchers.IO) {
@@ -83,24 +86,48 @@ class SubscriptionClient(
                 SubscriptionResult(url, emptyList(), "Invalid config link", failureCode = "invalid_profile")
             }
         }
-        try {
+        fetchWithRecovery(url, client)
+    }
+
+    internal fun fetchWithRecovery(url: String, http: OkHttpClient): SubscriptionResult {
+        val main = normalizeSubscriptionUrl(url)
+        val reserves = if (useReserve) SubscriptionRecovery.alternatives(main) else emptyList()
+        if (reserves.isEmpty()) return fetchOnce(url, main, http)
+        // Keep the entire chain within the previous single-call budget.
+        val bounded = http.newBuilder().callTimeout(
+            http.callTimeoutMillis.takeIf { it in 1..11000 }?.toLong() ?: 11000L, TimeUnit.MILLISECONDS
+        ).followRedirects(false).build()
+        var result = fetchOnce(url, main, bounded)
+        for (target in reserves) {
+            if (result.servers.isNotEmpty()) break
+            if (result.failureCode.startsWith("http_") &&
+                result.failureCode.removePrefix("http_").toIntOrNull() !in 500..599) break
+            result = fetchOnce(url, target, bounded)
+        }
+        return result
+    }
+
+    private fun fetchOnce(url: String, target: String, http: OkHttpClient): SubscriptionResult {
+        return try {
             val request = Request.Builder()
-                .url(normalizeSubscriptionUrl(url))
+                .url(target)
                 .header("User-Agent", "RedShift/1.0")
                 .build()
 
-            val response = client.newCall(request).execute()
+            val response = http.newCall(request).execute()
             try {
-            if (!response.isSuccessful) { response.close(); return@withContext SubscriptionResult(url, emptyList(), "HTTP ${response.code}", failureCode = "http_${response.code}") }
-            val responseBody = response.body ?: run { response.close(); return@withContext SubscriptionResult(url, emptyList(), "Empty response") }
+            if (response.code != 200) return SubscriptionResult(url, emptyList(), "HTTP ${response.code}", failureCode = "http_${response.code}",
+                supportCode = SubscriptionRecovery.supportCode(target, response.headers("X-Request-ID")))
+            val responseBody = response.body ?: return SubscriptionResult(url, emptyList(), "Empty response")
             val source = responseBody.source()
             source.request(1_048_577)
-            if (source.buffer.size > 1_048_576) { response.close(); return@withContext SubscriptionResult(url, emptyList(), "Subscription is too large") }
+            if (source.buffer.size > 1_048_576) return SubscriptionResult(url, emptyList(), "Subscription is too large")
             val body = source.readUtf8()
             response.close()
             DiagLog.d("Sub", "http ${response.code} body=${body.length}")
 
             val servers = parseSubscriptionBody(body)
+            if (servers.isEmpty()) return SubscriptionResult(url, emptyList(), "Invalid subscription", failureCode = "invalid_profile")
             var profileInfo = parseProfileInfoHeader(response)
             if (profileInfo != null) {
                 val ui = parseSubscriptionUserinfoHeader(response)
@@ -246,14 +273,21 @@ class SubscriptionClient(
         val servers = mutableListOf<SubServer>()
 
         try {
-            val root = JSONArray(json)
+            val input = org.json.JSONTokener(json)
+            val root = input.nextValue() as? JSONArray ?: return emptyList()
+            if (input.nextClean() != '\u0000' || '\u0000' in json) return emptyList()
             for (i in 0 until root.length()) {
                 val obj = root.getJSONObject(i)
                 val protocol = obj.optString("protocol", "vless")
                 val remark = obj.optString("remark", "Node ${i + 1}")
-                val address = obj.optString("address", "")
-                val port = obj.optInt("port", 443)
-                val id = obj.optString("id", "")
+                // An error object or a damaged suffix must not replace the saved list.
+                val address = obj.opt("address") as? String ?: return emptyList()
+                val id = obj.opt("id") as? String ?: return emptyList()
+                if (address.isBlank() || id.isBlank() || listOf(address, id).any { value ->
+                        value.any { it.isWhitespace() || it.isISOControl() }
+                    }) return emptyList()
+                val port = if (!obj.has("port")) 443 else obj.opt("port")?.toString()?.toIntOrNull() ?: return emptyList()
+                if (port !in 1..65535) return emptyList()
 
                 servers.add(
                     SubServer(
@@ -275,7 +309,9 @@ class SubscriptionClient(
                     )
                 )
             }
-        } catch (_: Exception) {}
+        } catch (_: org.json.JSONException) {
+            return emptyList()
+        }
 
         return servers
     }

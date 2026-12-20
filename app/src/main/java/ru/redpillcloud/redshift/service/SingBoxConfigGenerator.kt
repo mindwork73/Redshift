@@ -4,7 +4,7 @@ import ru.redpillcloud.redshift.BuildConfig
 import org.json.JSONArray
 import org.json.JSONObject
 
-class SingBoxConfigGenerator {
+class SingBoxConfigGenerator(private val controller: ControllerSession = ControllerSession()) {
 
     companion object {
         const val CLASH_API_PORT = 9090
@@ -73,12 +73,9 @@ class SingBoxConfigGenerator {
             put(JSONObject().apply { put("type", "direct"); put("tag", "direct") })
             put(JSONObject().apply { put("type", "block"); put("tag", "block") })
         })
-        config.put("route", buildRouteConfig(outTag, filesDir, splitDomains, splitOnly, routingMode, bypassRussia, bypassChina, blockAds, dnsHijack = isOlcrtc))
+        config.put("route", buildRouteConfig(outTag, filesDir, splitDomains, splitOnly, routingMode, bypassRussia, bypassChina, blockAds, dnsHijack = true))
         config.put("experimental", JSONObject().apply {
-            put("clash_api", JSONObject().apply {
-                put("external_controller", "127.0.0.1:$CLASH_API_PORT")
-                put("default_mode", "Rule")
-            })
+            put("clash_api", controller.config())
         })
         return config.toString(2)
     }
@@ -114,9 +111,9 @@ class SingBoxConfigGenerator {
         outbounds.put(JSONObject().apply { put("type", "block"); put("tag", "block") })
         cfg.put("outbounds", outbounds)
         if (endpoints.length() > 0) cfg.put("endpoints", endpoints)
-        cfg.put("route", buildRouteConfig(AUTO_OUTBOUND_TAG, filesDir, splitDomains, splitOnly, routingMode, bypassRussia, bypassChina, blockAds, dnsHijack = false))
+        cfg.put("route", buildRouteConfig(AUTO_OUTBOUND_TAG, filesDir, splitDomains, splitOnly, routingMode, bypassRussia, bypassChina, blockAds, dnsHijack = true))
         cfg.put("experimental", JSONObject().apply {
-            put("clash_api", JSONObject().apply { put("external_controller", "127.0.0.1:$CLASH_API_PORT"); put("default_mode", "Rule") })
+            put("clash_api", controller.config())
         })
         return cfg.toString(2)
     }
@@ -221,8 +218,19 @@ class SingBoxConfigGenerator {
                     put("server_port", 443)
                     put("detour", server.id)
                 })
+                put(JSONObject().apply {
+                    put("tag", "backup-dns")
+                    put("type", "https")
+                    put("server", "1.1.1.1")
+                    put("server_port", 443)
+                    put("detour", server.id)
+                })
             })
-            put("rules", JSONArray())
+            put("rules", JSONArray().apply {
+                put(JSONObject().put("action", "evaluate").put("server", "remote-dns").put("timeout", "3s"))
+                put(JSONObject().put("action", "respond").put("match_response", true).put("response_rcode", "NOERROR"))
+                put(JSONObject().put("action", "route").put("server", "backup-dns").put("timeout", "4s"))
+            })
             put("final", "remote-dns")
             put("strategy", "prefer_ipv4")
         }
@@ -266,8 +274,7 @@ class SingBoxConfigGenerator {
                     put("ip_is_private", true)
                     put("outbound", "direct")
                 })
-                // olcRTC carries no UDP, so app DNS (UDP:53) must be intercepted and
-                // resolved by sing-box over TCP (remote-dns, https via the SOCKS outbound).
+                // DNS entering the tunnel uses the same protected resolvers in manual and Auto mode.
                 if (dnsHijack) {
                     put(JSONObject().apply {
                         put("protocol", "dns")

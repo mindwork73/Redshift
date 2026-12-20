@@ -21,6 +21,8 @@ android {
     val versionParts = appVersionName.split('.').map { it.toInt() }
     versionCode = versionParts[0] * 1_000_000 + versionParts[1] * 10_000 + versionParts[2] * 100
     versionName = appVersionName
+    buildConfigField("boolean", "SUBSCRIPTION_RESERVE",
+        (System.getenv("REDSHIFT_SUBSCRIPTION_RESERVE") != "off").toString())
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     // The tunnel core (libsingbox.so, libgojni.so) exists only for arm64. Shipping other ABIs from

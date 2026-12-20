@@ -16,6 +16,32 @@ import kotlin.concurrent.thread
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class UpdateDownloadTest {
+    @Test fun cachedDigestSurvivesPermissionRoundTripWithoutNetwork() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val file = java.io.File(context.cacheDir, "apk/redshift-update.apk")
+        file.parentFile!!.mkdirs()
+        file.writeText("fake APK bytes")
+        val digest = MessageDigest.getInstance("SHA-256").digest(file.readBytes()).joinToString("") { "%02x".format(it) }
+        val info = UpdateChecker.UpdateInfo("9.0.0", "v9", "", "https://www.redpillcloud.ru/app/RedShift-9.0.0.apk", file.length(), digest)
+        try {
+            val progress = mutableListOf<Long>()
+            repeat(2) {
+                val found = UpdateChecker.downloadApkFromRoutes(context, emptyList(), digest) { n, _ -> progress += n }
+                assertEquals(file, found)
+            }
+            assertEquals(listOf(file.length(), file.length()), progress)
+            // Correct SHA alone must not make an invalid Android package installable.
+            assertNull(UpdateChecker.cachedApk(context, info))
+            assertNull(UpdateChecker.downloadApkFromRoutes(context, emptyList(), "0".repeat(64)))
+            file.writeText("fake APK bytez")
+            assertNull(UpdateChecker.downloadApkFromRoutes(context, emptyList(), digest))
+            file.delete()
+            assertNull(UpdateChecker.downloadApkFromRoutes(context, emptyList(), digest))
+            assertEquals("package:" + context.packageName, UpdateChecker.installPermissionIntent(context).dataString)
+        } finally { file.delete() }
+        Unit
+    }
+
     @Test fun resumesInterruptedDownloadAndVerifiesHash() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val socket = ServerSocket(0).apply { soTimeout = 10000 }
@@ -49,7 +75,9 @@ class UpdateDownloadTest {
         val routes = UpdateChecker.downloadRoutes("https://www.redpillcloud.ru/app/RedShift-0.4.8.apk", sha, true)
         assertEquals(10809, routes.first().proxyPort)
         assertTrue(routes.any { it.url == "https://github.com/mindwork73/Redshift/releases/download/v0.4.8/RedShift-0.4.8.apk" })
-        assertEquals(1, UpdateChecker.downloadRoutes("http://127.0.0.1/test.apk", "", false).size)
+        assertTrue(UpdateChecker.downloadRoutes("http://127.0.0.1/test.apk", "", false).isEmpty())
+        assertTrue(UpdateChecker.downloadRoutes("https://www.redpillcloud.ru/app/test.apk", "", false).isEmpty())
+        assertTrue(UpdateChecker.downloadRoutes("https://github.com/other/project/releases/download/v1/test.apk", sha, false).isEmpty())
     }
 
     @Test fun hashMismatchDiscardsUntrustedBytesBeforeRetry() = runBlocking {
@@ -97,10 +125,11 @@ class UpdateDownloadTest {
         }
         try {
             val url = "http://127.0.0.1:${socket.localPort}/update.apk"
-            val first = UpdateChecker.downloadApk(context, url)
+            val routes = listOf(UpdateChecker.DownloadRoute(url))
+            val first = UpdateChecker.downloadApkFromRoutes(context, routes)
             assertNotNull(first)
             assertEquals("complete", first!!.readText())
-            assertNull(UpdateChecker.downloadApk(context, url))
+            assertNull(UpdateChecker.downloadApkFromRoutes(context, routes))
             assertEquals("complete", first.readText())
             assertFalse(first.resolveSibling("redshift-update.apk.part").exists())
         } finally {

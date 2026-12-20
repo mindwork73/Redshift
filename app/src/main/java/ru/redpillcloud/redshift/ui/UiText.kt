@@ -11,6 +11,10 @@ import java.util.Locale
 object UiText {
 
     private val strings = mapOf(
+        "background_power" to mapOf("ru" to "Работа в фоне", "en" to "Background activity"),
+        "background_power_hint" to mapOf("ru" to "Если VPN отключается при блокировке экрана", "en" to "If VPN disconnects when the screen locks"),
+        "background_power_allowed" to mapOf("ru" to "Экономия заряда не ограничивает RedShift", "en" to "Battery optimization is off for RedShift"),
+        "background_power_error" to mapOf("ru" to "Проверьте настройки батареи в Android", "en" to "Check battery settings in Android"),
         "whitelist_servers" to mapOf("en" to "Whitelists", "ru" to "Белые списки"),
         "servers_section_subscription" to mapOf("en" to "Subscription", "ru" to "Подписка"),
         "servers_section_amnezia" to mapOf("en" to "Amnezia", "ru" to "Amnezia"),
@@ -81,6 +85,12 @@ object UiText {
         "servers_no_matches" to mapOf("en" to "No servers found", "ru" to "Серверы не найдены"),
         "servers_auto_subtitle" to mapOf("en" to "Keeps a working server, switches only on failure", "ru" to "Держит рабочий сервер, меняет только при сбое"),
         "servers_auto_title" to mapOf("en" to "Auto", "ru" to "Авто"),
+        "auto_source" to mapOf("en" to "Choose a source for Auto", "ru" to "Откуда брать серверы для «Авто»"),
+        "auto_source_help" to mapOf("en" to "Auto switches within the selected source. The number in brackets is the number of eligible routes.", "ru" to "«Авто» переключается внутри выбранного источника. В скобках указано число подходящих маршрутов."),
+        "auto_key" to mapOf("en" to "Imported key", "ru" to "Отдельный ключ"),
+        "auto_all" to mapOf("en" to "Allow all subscriptions and keys", "ru" to "Разрешить все подписки и ключи"),
+        "auto_global" to mapOf("en" to "All subscriptions and keys", "ru" to "Все подписки и ключи"),
+        "vpn_error_auto-source" to mapOf("en" to "Select a new source for Auto in Servers", "ru" to "Выберите источник для «Авто» в разделе «Серверы»"),
         "servers_auto_info" to mapOf("en" to "How Auto works", "ru" to "Как работает «Авто»"),
         "servers_auto_explain" to mapOf(
             "en" to "RedShift Auto checks supported servers in order and keeps the selected route while it works. It switches after repeated failures; reserve servers are used last. Ghostlane is selected separately. Your IP and country may change on a switch.\n\n⚡ Auto in the RedPill subscription is one TCP entry: RedPill chooses a primary or backup exit behind it. If that entry is blocked, it cannot itself switch to Hysteria. RedShift Auto can also use this entry.",
@@ -110,6 +120,7 @@ object UiText {
         // ── Home (§8.1) ──
         "home_not_protected" to mapOf("en" to "Traffic is not protected", "ru" to "Трафик не защищён"),
         "vpn_connect_failed" to mapOf("en" to "Connection failed", "ru" to "Не удалось подключиться"),
+        "subscription_support_code" to mapOf("en" to "Support code", "ru" to "Код для поддержки"),
         "import_timeout" to mapOf("en" to "Subscription server timed out. Check your internet connection and try again.", "ru" to "Сервер подписки не ответил вовремя. Проверьте интернет и попробуйте снова."),
         "import_dns_error" to mapOf("en" to "Could not find the subscription server. Check the address and internet connection.", "ru" to "Не удалось найти сервер подписки. Проверьте адрес и подключение к интернету."),
         "import_tls_error" to mapOf("en" to "Could not securely connect to the subscription server.", "ru" to "Не удалось установить защищённое соединение с сервером подписки."),
@@ -164,6 +175,11 @@ object UiText {
         "subscription_refresh" to mapOf("en" to "Refresh", "ru" to "Обновить"),
         "refresh_all_subscriptions" to mapOf("en" to "Refresh subscriptions", "ru" to "Обновить подписки"),
         "subscription_refreshing" to mapOf("en" to "Refreshing subscriptions…", "ru" to "Обновляем подписки…"),
+        "legacy_link_label" to mapOf("en" to "Old link", "ru" to "Старая ссылка"),
+        "legacy_link_help" to mapOf(
+            "ru" to "Старая ссылка содержит номер Telegram. В боте откройте «Моя подписка» и добавьте новую ссылку. Проверьте обновление на всех устройствах, затем отключите старую ссылку в боте.",
+            "en" to "The old link contains your Telegram ID. Add the new link from My subscription in the bot. Check that every device can refresh before disabling the old link in the bot."
+        ),
         "subscription_refresh_success" to mapOf("en" to "Subscription updated.", "ru" to "Подписка обновлена."),
         "subscription_refresh_partial" to mapOf("en" to "Some subscriptions could not be updated. Existing servers were kept.", "ru" to "Не все подписки удалось обновить. Сохранённые серверы остались на месте."),
         "subscription_refresh_failed" to mapOf("en" to "Could not update the subscription. Existing servers were kept; check your internet and try again.", "ru" to "Не удалось обновить подписку. Сохранённые серверы остались на месте; проверьте интернет и попробуйте снова."),
@@ -179,6 +195,8 @@ object UiText {
             "en" to "Download failed. Check your connection and try again.",
             "ru" to "Не удалось скачать обновление. Проверьте соединение и попробуйте ещё раз."
         ),
+        "tunnel_pending" to mapOf("en" to "Checking VPN", "ru" to "Проверка VPN"),
+        "tunnel_no_confirmation" to mapOf("en" to "Tunnel up · check failed", "ru" to "Туннель есть · проверка не прошла"),
         "tunnel_checking" to mapOf("en" to "Checking internet through VPN…", "ru" to "Проверяем интернет через VPN…"),
         "tunnel_reachable" to mapOf("en" to "Connection check passed", "ru" to "Проверка подключения пройдена"),
         "tunnel_unconfirmed" to mapOf("en" to "Internet access could not be verified", "ru" to "Не удалось подтвердить доступ в интернет"),
@@ -267,23 +285,32 @@ object UiText {
             "en" to "Tap to share the log",
             "ru" to "Нажмите, чтобы отправить лог"
         ),
-        "send_report" to mapOf("en" to "Send report to support", "ru" to "Отправить отчёт в поддержку"),
+        "send_report" to mapOf("en" to "Review support report", "ru" to "Посмотреть отчёт для поддержки"),
         "send_report_hint" to mapOf(
-            "en" to "Logs without keys or passwords go straight to support",
-            "ru" to "Логи без ключей и паролей уйдут сразу в поддержку"
+            "en" to "Review the device and connection summary before sending",
+            "ru" to "Проверьте сводку об устройстве и соединении перед отправкой"
+        ),
+        "report_preview" to mapOf("en" to "Report preview", "ru" to "Содержание отчёта"),
+        "report_send" to mapOf("en" to "Send to support", "ru" to "Отправить в поддержку"),
+        "report_share" to mapOf("en" to "Share file", "ru" to "Поделиться файлом"),
+        "report_wait" to mapOf("en" to "Preparing…", "ru" to "Готовим отчёт…"),
+        "report_error" to mapOf("en" to "Could not prepare report", "ru" to "Не удалось подготовить отчёт"),
+        "report_privacy" to mapOf(
+            "en" to "Only the text below will be sent to RedShift support. The server sees your network address. No subscription token is attached.",
+            "ru" to "В поддержку RedShift уйдёт текст ниже. Сервер увидит сетевой адрес подключения. Токен подписки не передаётся."
         ),
         "send_report_sending" to mapOf("en" to "Sending…", "ru" to "Отправляем…"),
         "send_report_sent" to mapOf(
-            "en" to "Sent, report #{id}. Tell support this number",
-            "ru" to "Отправлено, отчёт №{id}. Напишите этот номер в поддержку"
+            "en" to "Report #{id} received. Tell support this number",
+            "ru" to "Отчёт №{id} принят сервером. Сообщите номер поддержке"
         ),
         "send_report_too_many" to mapOf(
             "en" to "Too many reports, try again in an hour",
             "ru" to "Слишком много отчётов, попробуйте через час"
         ),
         "send_report_failed" to mapOf(
-            "en" to "Could not send, share the file manually",
-            "ru" to "Не удалось отправить, перешлите файл вручную"
+            "en" to "Delivery unconfirmed. Tap to review again",
+            "ru" to "Доставка не подтверждена. Нажмите для повторного просмотра"
         ),
         "share_log" to mapOf(
             "en" to "Send logs",
@@ -565,6 +592,12 @@ object UiText {
         "update_check_failed" to mapOf(
             "en" to "Couldn't check for updates", "ru" to "Не удалось проверить обновления"
         ),
+        "update_verify" to mapOf("ru" to "Проверяем файл…", "en" to "Verifying file…"),
+        "update_install" to mapOf("ru" to "Установить", "en" to "Install"),
+        "update_ready" to mapOf("ru" to "Обновление скачано и проверено", "en" to "Update downloaded and verified"),
+        "update_permission" to mapOf("ru" to "Разрешите RedShift устанавливать приложения и вернитесь сюда. Файл уже скачан.", "en" to "Allow RedShift to install apps, then return here. Your download is ready."),
+        "update_permission_button" to mapOf("ru" to "Дать разрешение", "en" to "Allow installation"),
+        "update_install_failed" to mapOf("ru" to "Не удалось открыть установщик. Файл сохранён.", "en" to "Could not open the installer. Your download is saved."),
         "update_downloading" to mapOf(
             "en" to "Downloading…", "ru" to "Загрузка…", "zh-CN" to "下载中…", "zh-TW" to "下載中…", "fa" to "در حال دانلود…",
             "es" to "Descargando…", "fr" to "Téléchargement…", "de" to "Lädt…", "ja" to "ダウンロード中…", "ko" to "다운로드 중…",
@@ -677,9 +710,13 @@ fun valueOrDash(value: String?): String {
     return if (trimmed.isEmpty()) DASH else trimmed
 }
 
-/** Shortens a subscription URL for one-line display (keeps host + path head). */
+/** Only show the origin host. Even a short path may be a reusable account link. */
 fun shortenUrl(url: String, maxLength: Int = 42): String {
     val trimmed = url.trim()
-    if (trimmed.isEmpty()) return DASH
-    return if (trimmed.length <= maxLength) trimmed else trimmed.take(maxLength - 1) + "…"
+    if (trimmed.isEmpty() || maxLength < 2) return DASH
+    val uri = runCatching { java.net.URI(trimmed) }.getOrNull() ?: return "…"
+    if (uri.scheme?.lowercase() !in setOf("https", "http")) return "…"
+    val host = uri.host ?: return "…"
+    val display = host + (if (uri.port > 0) ":${uri.port}" else "") + "/…"
+    return if (display.length <= maxLength) display else display.take(maxLength - 1) + "…"
 }

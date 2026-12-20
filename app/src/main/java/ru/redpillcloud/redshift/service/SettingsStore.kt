@@ -107,11 +107,15 @@ class SettingsStore(private val context: Context) {
         return urls
     }
 
-    suspend fun setSubscriptionUrl(value: String, restoreOnRefresh: Boolean = false) = context.dataStore.edit { prefs ->
+    suspend fun setSubscriptionUrl(value: String, restoreOnRefresh: Boolean = false, pendingOnly: Boolean = false) = context.dataStore.edit { prefs ->
         val urls = subscriptionUrlsFrom(prefs).toMutableSet()
         if (value.startsWith("http://") || value.startsWith("https://")) urls.add(value)
         prefs[KEY_SUBSCRIPTION_URLS] = urls
-        prefs[KEY_SUBSCRIPTION_URL] = value
+        // A pending download belongs in the list. Never replace another
+        // profile's identity, expiry or reminder until import succeeds.
+        if (!pendingOnly || prefs[KEY_SUBSCRIPTION_URL].isNullOrBlank()) {
+            prefs[KEY_SUBSCRIPTION_URL] = value
+        }
         if (restoreOnRefresh && (value.startsWith("http://") || value.startsWith("https://"))) {
             prefs[KEY_PENDING_RESTORE_URLS] = (prefs[KEY_PENDING_RESTORE_URLS] ?: emptySet()) + value
         }
@@ -130,6 +134,26 @@ class SettingsStore(private val context: Context) {
     suspend fun setRemind1dSent(value: Boolean) = context.dataStore.edit { it[KEY_REMIND_1D_SENT] = value }
     suspend fun setRemindExpiredSent(value: Boolean) = context.dataStore.edit { it[KEY_REMIND_EXPIRED_SENT] = value }
     suspend fun setUserId(value: String) = context.dataStore.edit { it[KEY_USER_ID] = value }
+
+    suspend fun saveAccountIfSelected(source: String, id: Long, plan: String, expiry: String, ts: Long): Boolean {
+        var saved = false
+        context.dataStore.edit { prefs ->
+            if (id <= 0 || prefs[KEY_SUBSCRIPTION_URL].orEmpty() != source) return@edit
+            prefs[KEY_USER_ID] = id.toString()
+            prefs[KEY_TARIFF_NAME] = plan
+            prefs[KEY_SUBSCRIPTION_EXPIRY] = expiry
+            prefs[KEY_SUBSCRIPTION_EXPIRY_TS] = ts.coerceAtLeast(0L)
+            saved = true
+        }
+        return saved
+    }
+
+    suspend fun clearAccount() = context.dataStore.edit { prefs ->
+        prefs[KEY_USER_ID] = ""
+        prefs[KEY_TARIFF_NAME] = ""
+        prefs[KEY_SUBSCRIPTION_EXPIRY] = ""
+        prefs[KEY_SUBSCRIPTION_EXPIRY_TS] = 0L
+    }
     suspend fun setSplitTunnelEnabled(value: Boolean) = context.dataStore.edit { it[KEY_SPLIT_TUNNEL_ENABLED] = value }
     suspend fun setSplitTunnelByApps(value: Boolean) = context.dataStore.edit { it[KEY_SPLIT_TUNNEL_BY_APPS] = value }
     suspend fun setSplitTunnelOnly(value: Boolean) = context.dataStore.edit { it[KEY_SPLIT_TUNNEL_ONLY] = value }
@@ -187,10 +211,19 @@ class SettingsStore(private val context: Context) {
         return removed
     }
 
+    /** Take one consistent snapshot before starting the HTTP request. */
+    suspend fun refreshSnapshot(url: String, periodic: Boolean): String? {
+        val prefs = context.dataStore.data.first()
+        if (periodic && prefs[KEY_AUTO_REFRESH] != true) return null
+        if (url !in subscriptionUrlsFrom(prefs)) return null
+        return prefs[KEY_CACHED_SERVERS_JSON] ?: ""
+    }
+
     /** Do not let a slow refresh overwrite newer imports or a removed subscription. */
-    suspend fun saveRefreshIfUnchanged(url: String, expectedCache: String, newCache: String, count: Int, restoreKeys: Set<String> = emptySet()): Boolean {
+    suspend fun saveRefreshIfUnchanged(url: String, expectedCache: String, newCache: String, count: Int, restoreKeys: Set<String> = emptySet(), periodic: Boolean = false): Boolean {
         var saved = false
         context.dataStore.edit { prefs ->
+            if (periodic && prefs[KEY_AUTO_REFRESH] != true) return@edit
             if (url !in subscriptionUrlsFrom(prefs) || (prefs[KEY_CACHED_SERVERS_JSON] ?: "") != expectedCache) return@edit
             val pending = prefs[KEY_PENDING_RESTORE_URLS] ?: emptySet()
             if (url in pending) {

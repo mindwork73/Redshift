@@ -27,6 +27,11 @@ class AutomaticSelectionTest {
         val wgKey = java.util.Base64.getEncoder().encodeToString(ByteArray(32) { (it + 1).toByte() })
         val awg = tls.copy(id = "three", protocol = "AmneziaWG", privateKey = wgKey, serverPublicKey = wgKey)
         val config = JSONObject(generator.generateAutoConfig(listOf(tls, hy2, awg), routingMode = "global"))
+        fun auth(cfg: JSONObject) = cfg.getJSONObject("experimental").getJSONObject("clash_api").getString("secret")
+        val key = auth(config)
+        assertTrue(key.matches(Regex("[0-9a-f]{64}")))
+        assertTrue(key == auth(JSONObject(generator.generateConfig(tls))))
+        assertTrue(key != auth(JSONObject(SingBoxConfigGenerator().generateConfig(tls))))
         val outbounds = config.getJSONArray("outbounds")
         val group = (0 until outbounds.length()).map { outbounds.getJSONObject(it) }.first { it.optString("type") == "selector" }
         assertEquals("redshift-auto", group.getString("tag"))
@@ -35,6 +40,16 @@ class AutomaticSelectionTest {
         assertEquals("wireguard", config.getJSONArray("endpoints").getJSONObject(0).getString("type"))
         assertEquals("redshift-auto", config.getJSONObject("route").getString("final"))
         assertEquals("redshift-auto", config.getJSONObject("dns").getJSONArray("servers").getJSONObject(0).getString("detour"))
+        val dns = config.getJSONObject("dns")
+        val backup = dns.getJSONArray("servers").getJSONObject(1)
+        assertEquals("redshift-auto", backup.getString("detour"))
+        assertEquals("https", backup.getString("type"))
+        assertEquals("1.1.1.1", backup.getString("server"))
+        val dnsRules = dns.getJSONArray("rules")
+        assertEquals("evaluate", dnsRules.getJSONObject(0).getString("action"))
+        assertEquals("NOERROR", dnsRules.getJSONObject(1).getString("response_rcode"))
+        assertEquals(backup.getString("tag"), dnsRules.getJSONObject(2).getString("server"))
+        assertTrue(config.getJSONObject("route").getJSONArray("rules").toString().contains("hijack-dns"))
         assertEquals("redshift-auto-0", group.getString("default"))
         // Optional integration check against the same released core version as the app.
         val core = System.getenv("REDSHIFT_TEST_CORE")
@@ -90,7 +105,9 @@ class AutomaticSelectionTest {
         assertEquals("r", failover.current)              // only the reserve is left
         api.alive.add("c")
         assertFalse(failover.tick(tryLeaveReserve = false))
-        assertTrue(failover.tick(tryLeaveReserve = true)) // leaves the reserve when allowed
+        assertFalse(failover.tick(tryLeaveReserve = true))
+        assertEquals("r", api.selected)
+        assertTrue(failover.tick()) // consecutive success on the same route
         assertEquals("c", api.selected)
     }
 

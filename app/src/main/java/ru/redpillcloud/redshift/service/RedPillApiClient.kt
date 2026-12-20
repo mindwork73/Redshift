@@ -74,16 +74,19 @@ class RedPillApiClient(
     private val subToken: String? = null
 ) {
     companion object {
-        private val SUB_TOKEN = Regex("""/sub/(?:[a-z0-9]+/)?([A-Za-z0-9]{16,64})/?$""")
-
-        /** Token from https://redpillcloud.ru/sub/<token> (or /sub/<kind>/<token>); null for other links. */
+        /** Accept only the same first-party HTTPS subscriptions as recovery. */
         fun subTokenFromUrl(url: String?): String? {
-            if (url.isNullOrBlank()) return null
-            val uri = runCatching { java.net.URI(url.trim()) }.getOrNull() ?: return null
-            val host = uri.host?.lowercase() ?: return null
-            if (host != "redpillcloud.ru" && !host.endsWith(".redpillcloud.ru")) return null
-            val token = SUB_TOKEN.find(uri.path ?: "")?.groupValues?.get(1) ?: return null
-            return token.takeUnless { it.all(Char::isDigit) }
+            val value = url?.trim() ?: return null
+            if (SubscriptionRecovery.alternatives(value.removeSuffix("/")).isEmpty()) return null
+            val token = value.removeSuffix("/").substringAfterLast('/')
+            return token.takeIf { it.length in 16..128 && !it.all(Char::isDigit) }
+        }
+
+        internal fun approvedDestination(req: Request): Boolean {
+            if (req.header("X-Sub-Token").isNullOrBlank() && req.header("token").isNullOrBlank()) return true
+            val u = req.url
+            return u.isHttps && u.host == "api.redpillcloud.ru" && u.port == 443 &&
+                u.username.isEmpty() && u.password.isEmpty() && u.encodedPath.startsWith("/api/v1/")
         }
     }
 
@@ -91,9 +94,23 @@ class RedPillApiClient(
         if (subToken.isNullOrBlank()) this else header("X-Sub-Token", subToken)
 
     private val client = OkHttpClient.Builder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .addInterceptor { chain ->
+            val request = chain.request()
+            if (!approvedDestination(request)) throw java.io.IOException("Unexpected API destination")
+            chain.proceed(request)
+        }
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .build()
+
+    private fun requestJson(req: Request): JSONObject? = client.newCall(req).execute().use { response ->
+        if (!response.isSuccessful) return@use null
+        val source = response.body?.source() ?: return@use null
+        if (source.request(4_194_305L)) return@use null
+        JSONObject(source.readUtf8())
+    }
 
     private val jsonType = "application/json; charset=utf-8".toMediaType()
 
@@ -108,8 +125,7 @@ class RedPillApiClient(
     suspend fun ping(): Boolean = withContext(Dispatchers.IO) {
         try {
             val req = Request.Builder().url("$baseUrl/api/v1/ping").build()
-            val resp = client.newCall(req).execute()
-            resp.isSuccessful
+            client.newCall(req).execute().use { it.isSuccessful }
         } catch (_: Exception) { false }
     }
 
@@ -117,9 +133,7 @@ class RedPillApiClient(
         try {
             val url = if (userId != null) "$baseUrl/api/v1/proxy?user_id=$userId" else "$baseUrl/api/v1/proxy"
             val req = Request.Builder().url(url).withSubToken().build()
-            val resp = client.newCall(req).execute()
-            if (!resp.isSuccessful) return@withContext null
-            val json = JSONObject(resp.body!!.string())
+            val json = requestJson(req) ?: return@withContext null
             ProxyConfig(
                 host = json.getString("host"),
                 port = json.getInt("port"),
@@ -133,9 +147,7 @@ class RedPillApiClient(
     suspend fun getUser(tgId: Long): UserInfo? = withContext(Dispatchers.IO) {
         try {
             val req = Request.Builder().url("$baseUrl/api/v1/user/$tgId").withSubToken().build()
-            val resp = client.newCall(req).execute()
-            if (!resp.isSuccessful) return@withContext null
-            val json = JSONObject(resp.body!!.string())
+            val json = requestJson(req) ?: return@withContext null
             val subJson = json.optJSONObject("subscription")
             UserInfo(
                 userId = json.getLong("user_id"),
@@ -150,9 +162,7 @@ class RedPillApiClient(
     suspend fun getSubscription(tgId: Long): SubInfo? = withContext(Dispatchers.IO) {
         try {
             val req = Request.Builder().url("$baseUrl/api/v1/user/$tgId/subscription").withSubToken().build()
-            val resp = client.newCall(req).execute()
-            if (!resp.isSuccessful) return@withContext null
-            val json = JSONObject(resp.body!!.string())
+            val json = requestJson(req) ?: return@withContext null
             parseSubInfo(json)
         } catch (_: Exception) { null }
     }
@@ -160,9 +170,7 @@ class RedPillApiClient(
     suspend fun getDevices(tgId: Long): List<DeviceInfo> = withContext(Dispatchers.IO) {
         try {
             val req = Request.Builder().url("$baseUrl/api/v1/user/$tgId/devices").withSubToken().build()
-            val resp = client.newCall(req).execute()
-            if (!resp.isSuccessful) return@withContext emptyList()
-            val arr = JSONObject(resp.body!!.string()).getJSONArray("devices")
+            val arr = requestJson(req)?.getJSONArray("devices") ?: return@withContext emptyList()
             (0 until arr.length()).map { i -> parseDeviceInfo(arr.getJSONObject(i)) }
         } catch (_: Exception) { emptyList() }
     }
@@ -182,9 +190,7 @@ class RedPillApiClient(
                 .header("token", adminToken)
                 .post(body.toString().toRequestBody(jsonType))
                 .build()
-            val resp = client.newCall(req).execute()
-            if (!resp.isSuccessful) return@withContext null
-            JSONObject(resp.body!!.string())
+            requestJson(req)
         } catch (_: Exception) { null }
     }
 
@@ -199,9 +205,7 @@ class RedPillApiClient(
                 .header("token", adminToken)
                 .post(body.toString().toRequestBody(jsonType))
                 .build()
-            val resp = client.newCall(req).execute()
-            if (!resp.isSuccessful) return@withContext null
-            JSONObject(resp.body!!.string())
+            requestJson(req)
         } catch (_: Exception) { null }
     }
 
@@ -213,9 +217,7 @@ class RedPillApiClient(
                 .header("token", adminToken)
                 .post(body.toString().toRequestBody(jsonType))
                 .build()
-            val resp = client.newCall(req).execute()
-            if (!resp.isSuccessful) return@withContext null
-            JSONObject(resp.body!!.string())
+            requestJson(req)
         } catch (_: Exception) { null }
     }
 
@@ -231,9 +233,7 @@ class RedPillApiClient(
                 .header("token", adminToken)
                 .post(body.toString().toRequestBody(jsonType))
                 .build()
-            val resp = client.newCall(req).execute()
-            if (!resp.isSuccessful) return@withContext null
-            JSONObject(resp.body!!.string())
+            requestJson(req)
         } catch (_: Exception) { null }
     }
 
@@ -243,9 +243,7 @@ class RedPillApiClient(
                 .url("$baseUrl/api/v1/admin/users")
                 .header("token", adminToken)
                 .build()
-            val resp = client.newCall(req).execute()
-            if (!resp.isSuccessful) return@withContext null
-            JSONObject(resp.body!!.string()).getJSONArray("users")
+            requestJson(req)?.getJSONArray("users")
         } catch (_: Exception) { null }
     }
 
@@ -255,9 +253,7 @@ class RedPillApiClient(
                 .url("$baseUrl/api/v1/admin/stats")
                 .header("token", adminToken)
                 .build()
-            val resp = client.newCall(req).execute()
-            if (!resp.isSuccessful) return@withContext null
-            val json = JSONObject(resp.body!!.string())
+            val json = requestJson(req) ?: return@withContext null
             AdminStats(
                 totalUsers = json.getInt("total_users"),
                 activeSubscriptions = json.getInt("active_subscriptions"),
@@ -269,9 +265,7 @@ class RedPillApiClient(
     suspend fun listServers(): List<ServerInfo> = withContext(Dispatchers.IO) {
         try {
             val req = Request.Builder().url("$baseUrl/api/v1/servers").build()
-            val resp = client.newCall(req).execute()
-            if (!resp.isSuccessful) return@withContext emptyList()
-            val arr = JSONObject(resp.body!!.string()).getJSONArray("servers")
+            val arr = requestJson(req)?.getJSONArray("servers") ?: return@withContext emptyList()
             (0 until arr.length()).map { i ->
                 val s = arr.getJSONObject(i)
                 ServerInfo(
@@ -295,9 +289,7 @@ class RedPillApiClient(
     suspend fun getLoad(): Map<String, RegionLoad> = withContext(Dispatchers.IO) {
         try {
             val req = Request.Builder().url("$baseUrl/api/v1/load").build()
-            val resp = client.newCall(req).execute()
-            if (!resp.isSuccessful) return@withContext emptyMap()
-            val json = JSONObject(resp.body!!.string())
+            val json = requestJson(req) ?: return@withContext emptyMap()
             val out = HashMap<String, RegionLoad>()
             val keys = json.keys()
             while (keys.hasNext()) {

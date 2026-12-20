@@ -1,6 +1,5 @@
 package ru.redpillcloud.redshift.service
 
-import com.example.service.CloexecNative
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -24,9 +23,9 @@ private var lastOlcrtcError: String? = null
 
 class RedShiftVpnService : VpnService() {
 
-    private var tunFd: ParcelFileDescriptor? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private var resumeJob: Job? = null
 
 
     private var splitApps: List<String> = emptyList()
@@ -168,20 +167,11 @@ class RedShiftVpnService : VpnService() {
             "com.android.providers.media.module",
         )
 
-        @Volatile
-        var tunFdRaw: Int = -1
-            private set
-
-        @Volatile
-        var tunReady: Boolean = false
-            private set
-
-        fun resetTunState() {
-            tunFdRaw = -1
-            tunReady = false
-        }
-
-        fun getLastTunFdRaw(): Int = tunFdRaw
+        private val slot = TunSlot<ParcelFileDescriptor> { it.dup() }
+        val tunReady: Boolean get() = slot.ready() > 0
+        fun resetTunState() { slot.release() }
+        internal fun tunSession(): Long = slot.ready()
+        internal fun borrowTun(ticket: Long): ParcelFileDescriptor? = slot.borrow(ticket)
 
         /** Read-only view of the last olcRTC failure for [DiagnosticExporter]. */
         fun lastOlcrtcErrorForDiag(): String? = lastOlcrtcError
@@ -189,6 +179,7 @@ class RedShiftVpnService : VpnService() {
 
     override fun onCreate() {
         super.onCreate()
+        VpnLifecycle.record(this, VpnLifecycle.Event.CREATE)
         activeService = this
     }
 
@@ -202,6 +193,12 @@ class RedShiftVpnService : VpnService() {
     }
 
     private fun recordConnectionStage(stage: String) {
+        when (stage) {
+            "service-started" -> VpnLifecycle.record(this, VpnLifecycle.Event.CONNECT)
+            "always-on-start" -> VpnLifecycle.record(this, VpnLifecycle.Event.ALWAYS_ON)
+            "connection-failed" -> VpnLifecycle.record(this, VpnLifecycle.Event.START_FAILED)
+            "tun-ready" -> VpnLifecycle.record(this, VpnLifecycle.Event.TUN_READY)
+        }
         getSharedPreferences("redshift_diag_state", Context.MODE_PRIVATE).edit().putString("stage", stage).apply()
     }
 
@@ -287,6 +284,7 @@ class RedShiftVpnService : VpnService() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent != null) resumeJob?.cancel()
 
         Log.e("RedShiftVPN", "onStartCommand: action=${intent?.action}")
         when (intent?.action) {
@@ -315,6 +313,7 @@ class RedShiftVpnService : VpnService() {
                 registerNetworkCallback()
 
                 val myGen = connectGen.incrementAndGet()
+                val ticket = slot.begin(this)
                 scope.launch(Dispatchers.IO) {
                     // Throwable, not Exception: a failed attempt must never kill the app.
                     // Errors that can realistically surface here are UnsatisfiedLinkError
@@ -337,7 +336,7 @@ class RedShiftVpnService : VpnService() {
                         }
                         splitApps = pendingSplitApps
                         splitAppsOnly = pendingSplitAppsOnly
-                        connectTunOnly()
+                        connectTunOnly(myGen, ticket)
                     } catch (t: Throwable) {
                         failConnect(myGen, "${t::class.simpleName}: ${t.message}")
                     }
@@ -346,8 +345,18 @@ class RedShiftVpnService : VpnService() {
             // Started by the system for Always-on VPN (and re-delivered as a null intent
             // when the system restarts a sticky always-on service).
             SERVICE_INTERFACE -> startAlwaysOn()
-            null -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && isAlwaysOn) startAlwaysOn()
+            null -> {
+                if (intent == null) VpnLifecycle.record(this, VpnLifecycle.Event.STICKY_RESTART)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && isAlwaysOn) {
+                    startAlwaysOn()
+                } else if (intent == null && !tunReady) {
+                    if (StickyResume.consume(this)) startAlwaysOn(resume = true, startId = startId)
+                    else stopSelfResult(startId)
+                }
+            }
             ACTION_DISCONNECT -> {
+                StickyResume.set(this, false)
+                VpnLifecycle.record(this, VpnLifecycle.Event.DISCONNECT_COMMAND)
                 stopTrafficNotification()
                 recoveryOlcrtcUri = null
                 connectGen.incrementAndGet()
@@ -368,20 +377,44 @@ class RedShiftVpnService : VpnService() {
      * through the normal path. Without a server or VPN consent nothing is started; with
      * lockdown enabled Android keeps traffic blocked, which is the expected kill switch.
      */
-    private fun startAlwaysOn() {
-        recordConnectionStage("always-on-start")
+    private fun startAlwaysOn(resume: Boolean = false, startId: Int = 0) {
+        if (!resume) recordConnectionStage("always-on-start")
         if (tunReady) return
         val state = ru.redpillcloud.redshift.ui.RedShiftState
-        scope.launch(Dispatchers.Main) {
+        resumeJob?.cancel()
+        if (resume) {
+            try {
+                startForeground(1, buildVpnNotification("", true, "Восстановление VPN…"))
+            } catch (_: RuntimeException) {
+                VpnLifecycle.record(this, VpnLifecycle.Event.RESUME_SKIPPED)
+                stopSelfResult(startId)
+                return
+            }
+        }
+        resumeJob = scope.launch(Dispatchers.Main) {
             state.init(applicationContext)
             val ready = withTimeoutOrNull(ALWAYS_ON_WAIT_MS) {
-                while (state.getSelectedServer() == null) delay(250)
-                true
+                while (state.getSelectedServer() == null || !state.routingSettingsReady()) delay(250)
+                !resume || state.autoReconnect
             } ?: false
-            if (ready && state.canConnectInBackground(this@RedShiftVpnService)) {
+            if (ready && activeService === this@RedShiftVpnService && state.canConnectInBackground(this@RedShiftVpnService)) {
+                if (resume) VpnLifecycle.record(this@RedShiftVpnService, VpnLifecycle.Event.RESUME_ATTEMPT)
                 debugLogVPN("always-on: connecting to the selected server")
                 state.connectFromSystem()
+                if (resume) {
+                    // ACTION_CONNECT_AWG cancels this waiter and owns the foreground notification.
+                    // If setup instead failed before dispatch, clean up only our own start.
+                    while (state.connectionState == ru.redpillcloud.redshift.model.ConnectionState.CONNECTING && !tunReady) delay(250)
+                    if (!tunReady && state.connectionState == ru.redpillcloud.redshift.model.ConnectionState.DISCONNECTED) {
+                        VpnLifecycle.record(this@RedShiftVpnService, VpnLifecycle.Event.RESUME_SKIPPED)
+                        stopSelfResult(startId)
+                    }
+                }
             } else {
+                if (resume) {
+                    VpnLifecycle.record(this@RedShiftVpnService, VpnLifecycle.Event.RESUME_SKIPPED)
+                    if (!tunReady) stopSelfResult(startId)
+                }
                 debugLogVPN("always-on: not connecting (server loaded=$ready, state=${state.connectionState})")
             }
         }
@@ -421,7 +454,7 @@ class RedShiftVpnService : VpnService() {
         wakeLockRenewalJob = scope.launch {
             while (isActive) {
                 delay(3 * 60 * 60 * 1000L)
-                if (tunFdRaw < 0) break
+                if (!tunReady) break
                 try {
                     synchronized(wakeLockGuard) {
                         if (isActive) {
@@ -475,6 +508,9 @@ class RedShiftVpnService : VpnService() {
     }
 
     override fun onRevoke() {
+        resumeJob?.cancel()
+        StickyResume.set(this, false)
+        VpnLifecycle.record(this, VpnLifecycle.Event.REVOKED)
         recoveryOlcrtcUri = null
         android.os.Handler(android.os.Looper.getMainLooper()).post {
             ru.redpillcloud.redshift.ui.RedShiftState.onSystemVpnRevoked()
@@ -487,6 +523,8 @@ class RedShiftVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        resumeJob?.cancel()
+        VpnLifecycle.record(this, VpnLifecycle.Event.DESTROY)
         stopTrafficNotification()
         recoveryOlcrtcUri = null
         if (activeService === this) activeService = null
@@ -743,8 +781,7 @@ class RedShiftVpnService : VpnService() {
         splitApps = emptyList()
     }
 
-    private fun connectTunOnly() {
-        disconnectVpn()
+    private fun connectTunOnly(generation: Long, ticket: Long) {
 
         val builder = Builder()
         builder.setSession("RedShift AWG")
@@ -774,7 +811,11 @@ class RedShiftVpnService : VpnService() {
 
         applySplitTunnel(builder)
 
-        tunFd = builder.establish()
+        val tunFd = builder.establish()
+        if (generation != connectGen.get() || activeService !== this) {
+            tunFd?.close()
+            return
+        }
         if (tunFd == null) {
             debugLogVPN("TUN establish failed for AWG mode")
             lastStartError = "TUN establish failed"
@@ -785,29 +826,12 @@ class RedShiftVpnService : VpnService() {
             return
         }
 
-        // establish() returns an fd with FD_CLOEXEC, which would be closed when
-        // the sing-box child process is exec'd from startWithTunFd(), leaving it
-        // to read on a stale descriptor. dup() alone does NOT clear cloexec on
-        // Android, so clear it via the native fcntl shim (not subject to the
-        // hidden-API policy that hides fcntl from Java reflection).
-        val inheritable = tunFd!!.dup()
-        val rawFd = inheritable.detachFd()
-        val cloexecCleared = CloexecNative.clearCloseOnExec(rawFd)
-        tunFdRaw = rawFd
-        tunReady = true
+        if (!slot.publish(this, ticket, tunFd)) return
         recordConnectionStage("tun-ready")
-        debugLogVPN("AWG TUN established, raw fd=$rawFd (cloexec cleared=$cloexecCleared)")
+        debugLogVPN("TUN ready")
     }
 
     private fun disconnectVpn() {
-        tunFd?.close()
-        tunFd = null
-
-        if (tunFdRaw > 0) {
-            try { android.os.ParcelFileDescriptor.adoptFd(tunFdRaw).close() } catch (_: Exception) {}
-        }
-        resetTunState()
+        slot.release(this)
     }
-
-
 }

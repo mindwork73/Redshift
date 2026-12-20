@@ -12,31 +12,31 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/**
- * Collects the app's own diagnostics (verbose debug log, sing-box error output, saved
- * crash reports and a short device/build header) into one text file and hands it to the
- * system share sheet.
- *
- * Why this exists: the interesting failures happen on the user's device (the olcRTC room
- * join, native sing-box start, process death), and the app's filesDir is unreadable
- * without adb. Everything is written by the app itself, so nothing here needs extra
- * permissions.
- */
+/** Only the reviewed snapshot may be shared or uploaded. */
 object DiagnosticExporter {
+    class Preview internal constructor(val text: String)
 
-    private const val FILE_NAME = "redshift_diag.txt"
-    private const val MAX_LOG_CHARS = 120_000
-    private const val MAX_CRASHES = 5
+    private val categories = setOf(
+        "none", "vpn", "direct", "empty", "timeout", "dns", "tls", "connection", "network",
+        "jitsi", "salutejazz", "jazz", "telemost", "datachannel", "vp8channel",
+        "service-started", "engine-starting", "engine-ready", "always-on-start", "engine-start-call",
+        "engine-waiting-room", "connection-failed", "tun-ready", "network-permission", "invalid-profile",
+        "engine-error", "tun-error"
+    )
+    private val probe = "(http_[1-5][0-9]{2}|timeout|dns|tls|connection|network|error|io|dns_failure|connect_failure|tls_failure|socket_failure|interrupted_or_timeout|io_failure|unexpected_failure):[0-9]{1,9}ms:(request_created|connect_started|tls_started|tls_complete|request_sent|response_started|unknown)"
+    private val probeLine = Regex("([0-9]{10,15} )?cloudflare=$probe gstatic=(not_run|$probe)")
+    private val probeStart = Regex("[0-9]{10,15} tunnel_started probe_pending")
+    internal fun safeHistory(line: String) = if (probeStart.matches(line)) line else safeProbe(line)
+    private fun safeProbe(line: String) = if (line in setOf("none","pending") || probeLine.matches(line)) line else "other"
+
     private fun fingerprint(value: String): String = java.security.MessageDigest.getInstance("SHA-256")
         .digest(value.toByteArray(Charsets.UTF_8))
         .take(8).joinToString("") { "%02x".format(it.toInt() and 0xff) }
 
-    /** Writes the bundle and returns the file to share, or null when nothing could be read. */
-    fun build(context: Context): File? {
-        val dir = File(context.cacheDir, "diag").apply { mkdirs() }
-        val out = File(dir, FILE_NAME)
+    fun prepare(context: Context): Preview? {
+        val out = java.io.StringWriter()
         return try {
-            out.bufferedWriter(Charsets.UTF_8).use { w ->
+            out.use { w ->
                 w.write("RedShift diagnostics\n")
                 w.write("generated: ${SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())}\n")
                 w.write("app: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) debug=${BuildConfig.DEBUG}\n")
@@ -45,8 +45,11 @@ object DiagnosticExporter {
                 w.write("vpn state: ${ru.redpillcloud.redshift.ui.RedShiftState.connectionState}")
                 w.write("\n")
                 w.write("connectivity_probe=${ru.redpillcloud.redshift.ui.RedShiftState.connectivityStatus}\n")
-                w.write("connectivity_details=${ru.redpillcloud.redshift.ui.RedShiftState.lastConnectivityDetails}\n")
-                for (event in ru.redpillcloud.redshift.ui.RedShiftState.connectivityHistorySnapshot()) w.write("probe_history=$event\n")
+                w.write("connectivity_details=${safeProbe(ru.redpillcloud.redshift.ui.RedShiftState.lastConnectivityDetails)}\n")
+                for (event in ru.redpillcloud.redshift.ui.RedShiftState.connectivityHistorySnapshot()) {
+                    w.write("probe_history=${safeHistory(event)}\n")
+                }
+                for (event in VpnLifecycle.snapshot(context)) w.write("vpn_service_event=$event\n")
                 w.write("automatic_recovery_attempts=${ru.redpillcloud.redshift.ui.RedShiftState.recoveryAttempts}\n")
                 val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
                 val networks = cm.allNetworks.mapNotNull { cm.getNetworkCapabilities(it) }
@@ -62,7 +65,7 @@ object DiagnosticExporter {
                 w.write("underlying_networks=${types.joinToString(",").ifEmpty { "none" }}\n")
                 w.write("underlying_validated=${networks.any { it.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) }}\n")
                 w.write("auto_reconnect=${ru.redpillcloud.redshift.ui.RedShiftState.autoReconnect}\n")
-                w.write("tunReady=${RedShiftVpnService.tunReady} tunFd=${RedShiftVpnService.tunFdRaw}")
+                w.write("tunReady=${RedShiftVpnService.tunReady}")
                 w.write("\n")
                 // Raw logs, URLs and tunnel configuration may contain credentials.
                 // Export only a small allowlisted summary.
@@ -97,13 +100,22 @@ object DiagnosticExporter {
                 }
                 w.write("split_enabled=${state.splitTunnelEnabled} split_by_apps=${state.splitTunnelByApps} split_only=${state.splitTunnelOnly}\n")
                 val diag = context.getSharedPreferences("redshift_diag_state", Context.MODE_PRIVATE)
-                w.write("last_import_result=${diag.getString("import_result", "none")} route=${diag.getString("import_route", "none")}\n")
-                val provider = diag.getString("provider", "none") ?: "none"
+                fun category(k: String) = diag.getString(k, "none")?.takeIf {
+                    it in categories || (k=="import_result" && Regex("http_[1-5][0-9]{2}").matches(it))
+                } ?: "other"
+                w.write("last_import_result=${category("import_result")} route=${category("import_route")}\n")
+                val phase = diag.getString("auto_stage", null)
+                if (phase in setOf("config", "tun-request", "tun-failed", "core-start", "core-failed", "selector-start", "no-route", "selected", "switched")) {
+                    val count = diag.getInt("auto_candidates", 0).coerceIn(0, 10000)
+                    val at = diag.getLong("auto_time", 0)
+                    w.write("last_auto_stage=$phase candidates=$count at_ms=$at\n")
+                }
+                val provider = category("provider")
                 val olcrtc = if (provider == "none") "inactive" else if (RedShiftVpnService.tunReady) "tun-ready" else "starting-or-stopped"
                 w.write("olcrtc=$olcrtc\n")
-                w.write("provider=$provider transport=${diag.getString("transport", "none")}\n")
-                w.write("last_stage=${diag.getString("stage", "none")}\n")
-                w.write("last_failure=${diag.getString("failure", "none")}\n")
+                w.write("provider=$provider transport=${category("transport")}\n")
+                w.write("last_stage=${category("stage")}\n")
+                w.write("last_failure=${category("failure")}\n")
                 val config = try { org.json.JSONObject(File(context.filesDir, "singbox/config.json").readText()) } catch (_: Exception) { null }
                 val outbounds = config?.optJSONArray("outbounds")
                 val actual = (0 until (outbounds?.length() ?: 0)).asSequence().mapNotNull { outbounds?.optJSONObject(it) }
@@ -129,43 +141,56 @@ object DiagnosticExporter {
                 w.write("Diagnostic details containing subscription credentials are omitted.\n")
                 writeCrashInfo(context, w)
             }
-            out
+            val text = out.toString()
+            if (text.toByteArray().size in 1..MAX_UPLOAD_BYTES) Preview(text) else null
         } catch (e: Exception) {
             null
         }
     }
 
-    /**
-     * Why the process died recently (Android 11+), the newest saved Kotlin crash and the tail
-     * of the Go core's panic output. Stack traces carry no subscription data; anything shaped
-     * like a key or UUID is masked anyway.
-     */
+    // Never include crash text, filenames, native stderr, or system descriptions.
+    // Framework and OEM descriptions may contain arbitrary text. Export fixed categories only.
+    internal fun exitDetail(description: String?): String {
+        val d = description?.take(512)?.lowercase(Locale.ROOT).orEmpty()
+        return when {
+            d.isBlank() -> "absent"
+            "bg-restricted" in d || "background restricted" in d || "bg restriction" in d -> "background_restriction"
+            "excessive cpu" in d || "excessive_cpu" in d -> "cpu_limit"
+            "battery saver" in d || "power saving" in d || "power save" in d -> "power_saving"
+            "force stop" in d || "force-stop" in d -> "force_stop"
+            "remove task" in d || "remove-task" in d || "task removed" in d -> "task_removed"
+            "low memory" in d || "low-memory" in d || "lmkd" in d -> "memory_pressure"
+            "cached idle" in d || "empty for" in d || "too many cached" in d -> "cached_process"
+            "package updated" in d || "package update" in d -> "package_update"
+            "freezer" in d || "froze" in d -> "freezer"
+            else -> "unclassified"
+        }
+    }
+
     private fun writeCrashInfo(context: Context, w: java.io.Writer) {
         w.write("\n================ process exits ================\n")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             try {
                 val am = context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+                runCatching {
+                    val power = context.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+                    w.write("power_now restricted=${am.isBackgroundRestricted} saver=${power.isPowerSaveMode} " +
+                        "ignoring_optimizations=${power.isIgnoringBatteryOptimizations(context.packageName)}\n")
+                }
                 val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
                 am.getHistoricalProcessExitReasons(context.packageName, 0, 5).forEach { e ->
+                    val role = if (e.processName == context.packageName) "main" else "other"
                     w.write("exit=${fmt.format(Date(e.timestamp))} reason=${exitReason(e.reason)} status=${e.status} " +
-                        "importance=${e.importance} desc=${mask(e.description.orEmpty())}\n")
+                        "importance=${e.importance} process=$role detail=${exitDetail(e.description)}\n")
                 }
             } catch (e: Exception) {
-                w.write("(unavailable: ${e.javaClass.simpleName})\n")
+                w.write("(unavailable)\n")
             }
         } else {
             w.write("(android < 11)\n")
         }
-        val crashes = File(context.filesDir, "crashes").listFiles()?.sortedByDescending { it.lastModified() }.orEmpty()
-        w.write("\n================ kotlin crashes (${crashes.size}) ================\n")
-        crashes.take(2).forEach { f ->
-            w.write("--- ${f.name}\n")
-            w.write(mask(f.readText().take(6_000)))
-            w.write("\n")
-        }
-        val stderr = File(context.filesDir, ru.redpillcloud.redshift.RedShiftApp.NATIVE_STDERR_FILE)
-        w.write("\n================ core stderr (tail) ================\n")
-        if (stderr.exists()) w.write(mask(stderr.readText().takeLast(12_000))) else w.write("(none)\n")
+        val count = File(context.filesDir, "crashes").listFiles()?.count { it.isFile } ?: 0
+        w.write("saved_crash_count=$count\n")
     }
 
     private fun exitReason(code: Int): String = when (code) {
@@ -174,25 +199,6 @@ object DiagnosticExporter {
         10 -> "USER_REQUESTED"; 11 -> "USER_STOPPED"; 12 -> "DEPENDENCY_DIED"; 13 -> "OTHER"
         14 -> "FREEZER"; 15 -> "PACKAGE_STATE_CHANGE"; 16 -> "PACKAGE_UPDATED"
         else -> "UNKNOWN($code)"
-    }
-
-    private val UUID_RE = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
-    private val KEYLIKE_RE = Regex("[A-Za-z0-9+_=-]{32,}")
-    private fun mask(text: String): String = KEYLIKE_RE.replace(UUID_RE.replace(text, "<uuid>"), "<masked>")
-
-    private fun section(w: java.io.Writer, title: String, file: File) {
-        w.write("\n================ $title ================\n")
-        if (!file.exists()) {
-            w.write("(missing)\n")
-            return
-        }
-        try {
-            val text = file.readText()
-            w.write(if (text.length > MAX_LOG_CHARS) text.takeLast(MAX_LOG_CHARS) else text)
-            if (text.length > MAX_LOG_CHARS) w.write("\n… truncated to last $MAX_LOG_CHARS chars\n")
-        } catch (e: Exception) {
-            w.write("(read failed: ${e.message})\n")
-        }
     }
 
     sealed class UploadResult {
@@ -213,34 +219,24 @@ object DiagnosticExporter {
         "https://lk.redpillcloud.ru",  // EU1
     )
 
-    /**
-     * Builds the bundle and sends it to the RedPill API, which forwards it to the support chat.
-     * The text is the same allowlisted, masked summary the share sheet gets. The subscription
-     * token (if any) only tells support whose report it is. Routes are tried in order until
-     * one answers; a rate-limit answer stops the loop.
-     */
-    suspend fun upload(context: Context, routes: List<Route>, subToken: String?): UploadResult =
+    suspend fun upload(report: Preview, routes: List<Route>): UploadResult =
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            val file = build(context) ?: return@withContext UploadResult.Failed
-            var bytes = try { file.readBytes() } catch (e: Exception) { return@withContext UploadResult.Failed }
-            // Keep the end of the bundle: the newest log lines and crash info matter most.
-            if (bytes.size > MAX_UPLOAD_BYTES) {
-                val head = bytes.copyOfRange(0, 4_000)
-                val tail = bytes.copyOfRange(bytes.size - (MAX_UPLOAD_BYTES - 4_100), bytes.size)
-                bytes = head + "\n… cut for upload …\n".toByteArray() + tail
-            }
-            for (route in routes) {
-                val r = post(route, bytes, subToken)
-                if (r != UploadResult.Failed) return@withContext r
+            val bytes = report.text.toByteArray(Charsets.UTF_8)
+            if (bytes.size !in 1..MAX_UPLOAD_BYTES) return@withContext UploadResult.Failed
+            for (route in routes.distinct()) {
+                if (route.baseUrl !in FALLBACK_URLS &&
+                    !(BuildConfig.DEBUG && Regex("http://127[.]0[.]0[.]1:[0-9]{1,5}").matches(route.baseUrl))) continue
+                val result = post(route, bytes)
+                if (result != UploadResult.Failed) return@withContext result
             }
             UploadResult.Failed
         }
 
-    suspend fun upload(context: Context, baseUrl: String, subToken: String?): UploadResult =
-        upload(context, listOf(Route(baseUrl)), subToken)
-
-    private fun post(route: Route, bytes: ByteArray, subToken: String?): UploadResult = try {
+    private fun post(route: Route, bytes: ByteArray): UploadResult = try {
         val client = okhttp3.OkHttpClient.Builder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .retryOnConnectionFailure(false)
             .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
             .writeTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
             .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
@@ -253,7 +249,6 @@ object DiagnosticExporter {
         val req = okhttp3.Request.Builder()
             .url(route.baseUrl.trimEnd('/') + "/api/v1/diag")
             .post(bytes.toRequestBody("text/plain; charset=utf-8".toMediaType()))
-            .apply { if (!subToken.isNullOrBlank()) header("X-Sub-Token", subToken) }
             .build()
         client.newCall(req).execute().use { resp ->
             when {
@@ -261,7 +256,7 @@ object DiagnosticExporter {
                 !resp.isSuccessful -> UploadResult.Failed
                 else -> {
                     val id = org.json.JSONObject(resp.body?.string().orEmpty()).optString("id")
-                    if (id.isBlank()) UploadResult.Failed else UploadResult.Sent(id)
+                    if (!Regex("[A-Za-z0-9]{6}").matches(id)) UploadResult.Failed else UploadResult.Sent(id)
                 }
             }
         }
@@ -269,10 +264,13 @@ object DiagnosticExporter {
         UploadResult.Failed
     }
 
-    /** Builds the bundle and opens the share sheet. Returns false when there was nothing to share. */
-    fun share(context: Context): Boolean {
-        val file = build(context) ?: return false
+    fun share(context: Context, report: Preview): Boolean {
         return try {
+            val dir = File(context.cacheDir, "diag").apply { mkdirs() }
+            dir.listFiles()?.filter { it.isFile && it.name.startsWith("redshift_diag") &&
+                it.lastModified() < System.currentTimeMillis() - 86_400_000L }?.forEach { it.delete() }
+            val file = File.createTempFile("redshift_diag_", ".txt", dir)
+            file.writeText(report.text, Charsets.UTF_8)
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
             val send = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"

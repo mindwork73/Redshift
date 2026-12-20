@@ -50,17 +50,17 @@ class SingBoxManager(private val context: Context) {
         try { File(getErrPath()).writeText("") } catch (_: Exception) {}
     }
 
-    fun start(configJson: String): Boolean = startWithTunFd(configJson, 0)
+    fun start(configJson: String): Boolean = startWithTunFd(configJson, 0L)
 
     /** Recheck the session under the same lock as stop, before reopening the core. */
-    fun restartIfCurrent(configJson: String, tunFd: Int, current: () -> Boolean): Boolean = synchronized(nativeLock) {
+    fun restartIfCurrent(configJson: String, ticket: Long, current: () -> Boolean): Boolean = synchronized(nativeLock) {
         if (!current()) return@synchronized false
-        startWithTunFd(configJson, tunFd)
+        startWithTunFd(configJson, ticket)
     }
 
     suspend fun ensureBinary(): Boolean = withContext(Dispatchers.IO) {
         val loaded = try {
-            SingBoxNative.alive() >= 0
+            SingBoxNative.borrowsTunFd() == 1 && SingBoxNative.alive() >= 0
         } catch (_: Throwable) {
             false
         }
@@ -68,7 +68,7 @@ class SingBoxManager(private val context: Context) {
         loaded
     }
 
-    fun startWithTunFd(configJson: String, tunFd: Int): Boolean = synchronized(nativeLock) {
+    private fun startWithTunFd(configJson: String, ticket: Long): Boolean = synchronized(nativeLock) {
         stop()
 
         prepareFiles(configJson)
@@ -78,8 +78,13 @@ class SingBoxManager(private val context: Context) {
             return@synchronized false
         }
 
-        debugLog("calling native start(tunFd=$tunFd), config=${getConfigPath()}")
-        val rc = SingBoxNative.start(tunFd)
+        // A service stop may close the original concurrently. The borrowed
+        // duplicate stays valid until JNI has acquired its own independent fd.
+        val rc = if (ticket == 0L) SingBoxNative.start(0) else {
+            if (ticket < 0 || SingBoxNative.borrowsTunFd() != 1) return@synchronized false
+            val lease = RedShiftVpnService.borrowTun(ticket) ?: return@synchronized false
+            lease.use { SingBoxNative.start(it.fd) }
+        }
         if (rc != 0) {
             val err = readErrFile()
             debugLog("native start failed rc=$rc: $err")
@@ -94,7 +99,7 @@ class SingBoxManager(private val context: Context) {
             if (alive) break
             Thread.sleep(100)
         }
-        debugLog("sing-box alive=$alive (tun fd=$tunFd) rc=$rc")
+        debugLog("sing-box alive=$alive (TUN session) rc=$rc")
         startMonitor()
         alive
     }

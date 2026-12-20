@@ -12,7 +12,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
 
-class TrafficMonitor {
+class TrafficMonitor(private val controller: ControllerSession) {
 
     data class Snapshot(val upBps: Long, val downBps: Long)
 
@@ -27,7 +27,7 @@ class TrafficMonitor {
     private fun getClient(): OkHttpClient {
         val existing = client
         if (existing != null) return existing
-        val created = OkHttpClient.Builder()
+        val created = controller.client(SingBoxConfigGenerator.CLASH_API_PORT)
             .connectTimeout(1, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
             .build()
@@ -45,14 +45,14 @@ class TrafficMonitor {
                         .build()
                     val response = getClient().newCall(request).execute()
                     response.use { resp ->
-                        if (!resp.isSuccessful) return@launch
+                        if (!resp.isSuccessful) return@use
                         val source = resp.body?.source() ?: return@launch
                         while (isActive && !source.exhausted()) {
-                            val line = source.readUtf8Line() ?: break
+                            val line = source.readUtf8LineStrict(4096)
                             if (line.isBlank()) continue
                             try {
                                 val json = org.json.JSONObject(line)
-                                listener.onTrafficUpdate(json.optLong("up", 0), json.optLong("down", 0))
+                                if (isActive) listener.onTrafficUpdate(json.optLong("up", 0), json.optLong("down", 0))
                             } catch (_: Exception) {}
                         }
                     }

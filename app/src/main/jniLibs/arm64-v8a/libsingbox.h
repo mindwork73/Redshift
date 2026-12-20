@@ -85,6 +85,7 @@ extern "C" {
 extern int Java_com_example_service_SingBoxNative_start(void* env, void* clazz, int tunFd);
 extern void Java_com_example_service_SingBoxNative_stop(void* env, void* clazz);
 extern int Java_com_example_service_SingBoxNative_alive(void* env, void* clazz);
+extern int Java_com_example_service_SingBoxNative_borrowsTunFd(void* env, void* clazz);
 
 #ifdef __cplusplus
 }

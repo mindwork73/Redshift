@@ -19,8 +19,6 @@ import ru.redpillcloud.redshift.service.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.combine
-import android.net.Uri
-import android.os.PowerManager
 
 object RedShiftState {
     const val VPN_CONSENT_REQUEST = 7332
@@ -187,7 +185,6 @@ object RedShiftState {
                 }
             }
         }
-        requestBatteryOptimization()
         ru.redpillcloud.redshift.service.ExpiryReminderScheduler.schedule(context.applicationContext)
         // Shade controls: one observer keeps the QS tile and the "Disconnected · Connect"
         // notification in sync with every state change, whatever triggered it.
@@ -205,7 +202,7 @@ object RedShiftState {
         }
         scope.launch {
             kotlinx.coroutines.delay(2500)
-            pingAllServers()
+            pingAllServers(background = true)
         }
         scope.launch {
             kotlinx.coroutines.delay(1500)
@@ -224,16 +221,14 @@ object RedShiftState {
 
     /**
      * State of "Send report to support": null = idle, "sending", "sent:<id>", "too_many",
-     * "failed". On failure the share sheet opens instead, so the report is never lost.
+     * "failed". Sharing is a separate explicit choice.
      */
     var reportStatus by mutableStateOf<String?>(null)
         private set
 
-    fun sendDiagnosticReport(context: Context) {
+    fun sendDiagnosticReport(report: ru.redpillcloud.redshift.service.DiagnosticExporter.Preview) {
         if (reportStatus == "sending") return
         reportStatus = "sending"
-        val token = (listOf(subscriptionUrl) + subscriptionUrls)
-            .firstNotNullOfOrNull { RedPillApiClient.subTokenFromUrl(it) }
         scope.launch {
             val exporter = ru.redpillcloud.redshift.service.DiagnosticExporter
             // First through the running tunnel (it is the path that works on this network),
@@ -244,12 +239,11 @@ object RedShiftState {
                 ) add(ru.redpillcloud.redshift.service.DiagnosticExporter.Route(apiBaseUrl, ru.redpillcloud.redshift.service.SingBoxManager.MIXED_PORT))
                 (listOf(apiBaseUrl) + exporter.FALLBACK_URLS).distinct().forEach { add(ru.redpillcloud.redshift.service.DiagnosticExporter.Route(it)) }
             }
-            val result = exporter.upload(context, routes, token)
+            val result = exporter.upload(report, routes)
             reportStatus = when (result) {
                 is ru.redpillcloud.redshift.service.DiagnosticExporter.UploadResult.Sent -> "sent:${result.id}"
                 ru.redpillcloud.redshift.service.DiagnosticExporter.UploadResult.TooMany -> "too_many"
                 ru.redpillcloud.redshift.service.DiagnosticExporter.UploadResult.Failed -> {
-                    ru.redpillcloud.redshift.service.DiagnosticExporter.share(context)
                     "failed"
                 }
             }
@@ -262,12 +256,13 @@ object RedShiftState {
      */
     fun checkForUpdates() {
         val ctx = appContext ?: return
-        if (isCheckingUpdate) return
+        if (isCheckingUpdate || availableUpdate != null) return
         isCheckingUpdate = true
         updateCheckError = null
         scope.launch {
             val info = withContext(Dispatchers.IO) {
-                ru.redpillcloud.redshift.service.UpdateChecker.checkLatest()
+                ru.redpillcloud.redshift.service.UpdateChecker.takePendingUpdate(ctx)
+                    ?: ru.redpillcloud.redshift.service.UpdateChecker.checkLatest()
             }
             isCheckingUpdate = false
             if (info != null &&
@@ -284,19 +279,6 @@ object RedShiftState {
 
     fun clearUpdateDialog() {
         availableUpdate = null
-    }
-
-    private fun requestBatteryOptimization() {
-        val ctx = appContext ?: return
-        try {
-            val pm = ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
-            if (pm.isIgnoringBatteryOptimizations(ctx.packageName)) return
-            val intent = Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                data = Uri.parse("package:${ctx.packageName}")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            ctx.startActivity(intent)
-        } catch (_: Exception) {}
     }
 
     private fun debugLog(msg: String) {
@@ -337,8 +319,13 @@ private fun loadCachedServers() {
             }
             servers.clear()
             servers.addAll(updated)
-            if ((selectedServerId == AUTO_SERVER_ID || (previousSelected == null && savedSelection == AUTO_SERVER_ID)) && autoSelectionCandidates(updated).isNotEmpty()) {
-                selectedServerId = AUTO_SERVER_ID
+            val pinned = when {
+                selectedServerId.isAutoChoice() -> selectedServerId
+                previousSelected == null && savedSelection.isAutoChoice() -> savedSelection
+                else -> null
+            }
+            if (pinned != null) {
+                selectedServerId = pinned
             } else if (previousSelected != null && updated.none { it.id == selectedServerId }) {
                 val replacement = updated.firstOrNull { it.subscriptionUrl == previousSelected.subscriptionUrl && (it.sameEndpointAs(previousSelected) || it.sameNamedAs(previousSelected)) }
                 selectedServerId = (replacement ?: updated.firstOrNull())?.id.orEmpty()
@@ -457,18 +444,18 @@ private fun loadCachedServers() {
                 runCatching { store.setLanguage(resolved.code) }
             }
         }
+        val startupAccount = accountGeneration
         scope.launch {
-            store.userId.collect { uid ->
-                if (uid.toLongOrNull() != null) {
-                    telegramToken = uid
-                    isLoggedIn = true
-                    val id = uid.toLongOrNull()
-                    if (id != null && userInfo == null) refreshUserData(id)
-                } else if (uid.isNotBlank()) {
-                    // Legacy garbage: an old build wrote a full vpn:// deeplink as the
-                    // user id. Never treat it as an account identifier.
-                    settingsStore?.setUserId("")
-                }
+            // Later emissions from a previously committed save must not undo logout.
+            val uid = store.userId.first()
+            if (startupAccount != accountGeneration || startupAccount != 0L) return@launch
+            val id = uid.toLongOrNull()
+            if (id != null && id > 0) {
+                telegramToken = uid
+                isLoggedIn = true
+                if (userInfo == null) refreshUserData(id)
+            } else if (uid.isNotBlank()) {
+                store.setUserId("")
             }
         }
         scope.launch {
@@ -538,19 +525,24 @@ private fun loadCachedServers() {
     var isPingingServers by mutableStateOf(false)
         private set
 
-    fun pingAllServers() {
+    fun pingAllServers(background: Boolean = false) {
         if (isPingingServers) return
+        val choice = selectedServerId
+        val snapshot = if (background && choice.isAutoChoice()) {
+            scopedAutoOrder(choice, servers.toList())
+        } else servers.toList()
+        if (snapshot.isEmpty()) return
         isPingingServers = true
-        val snapshot = servers.toList()
         scope.launch(Dispatchers.IO) {
           try {
             // Load estimates are also used by Ghostlane's existing failover ordering.
             val loadDeferred = async { apiClient.getLoad() }
             for (server in snapshot) {
+                if (background && selectedServerId != choice) break
                 // This runs off the main thread while an import may rebuild the list. Iterating the
                 // live SnapshotStateList would throw ConcurrentModificationException and kill the
                 // app, so look at an immutable copy.
-                if (servers.toList().none { it.id == server.id }) continue
+                if (servers.toList().none { it.id == server.id && it.subscriptionUrl == server.subscriptionUrl && it.sameEndpointAs(server) }) continue
                 // UDP-only protocols (Hysteria, AmneziaWG) have no TCP listener, so a
                 // SOCKS CONNECT through the tunnel would fail. While connected the app's
                 // sockets bypass the TUN (own package is disallowed), so ICMP still
@@ -567,7 +559,7 @@ private fun loadCachedServers() {
                     ru.redpillcloud.redshift.service.ServerPinger.ping(server.address, server.port, server.protocol)
                 }
                 kotlinx.coroutines.withContext(Dispatchers.Main) {
-                    val i = servers.indexOfFirst { it.id == server.id }
+                    val i = servers.indexOfFirst { it.id == server.id && it.subscriptionUrl == server.subscriptionUrl && it.sameEndpointAs(server) }
                     if (i >= 0) servers[i] = servers[i].copy(latency = ms)
                 }
             }
@@ -722,21 +714,22 @@ private fun loadCachedServers() {
     fun serverFlag(server: Server?): String = serverFlagFor(server)
 
     fun getSelectedServer(): Server? {
-        if (selectedServerId == AUTO_SERVER_ID && autoSelectionCandidates(servers.toList()).isNotEmpty()) {
+        if (selectedServerId.isAutoChoice() && scopedAutoOrder(selectedServerId, servers.toList()).isNotEmpty()) {
             // While connected, show where automatic selection actually routes (name, flag and
             // map position of that server), keeping the AUTO id so selection logic is unchanged.
-            val active = autoActiveServerId?.let { id -> servers.find { it.id == id } }
+            val active = autoActiveServerId?.let { id -> servers.find { it.id == id && autoIncludes(selectedServerId, it) } }
             if (active != null && connectionState == ConnectionState.CONNECTED) {
                 return active.copy(id = AUTO_SERVER_ID, name = "${t("smart_auto_name")} · ${active.name}")
             }
             return Server(id = AUTO_SERVER_ID, flag = "", name = t("smart_auto_name"), protocol = "AUTO", address = "", port = 0)
         }
+        if (selectedServerId.isAutoChoice()) return null
         return servers.find { it.id == selectedServerId }
     }
 
     fun removeServer(serverId: String) {
         val wasActive = selectedServerId == serverId ||
-            (selectedServerId == AUTO_SERVER_ID && servers.any { it.id == serverId && autoSelectionCandidates(listOf(it)).isNotEmpty() })
+            (selectedServerId.isAutoChoice() && scopedAutoOrder(selectedServerId, servers.toList()).any { it.id == serverId })
         val victim = servers.find { it.id == serverId }
         if (victim != null && isSubscriptionServer(victim)) return
         debugLog("remove id=$serverId name='${victim?.name ?: "-"}' wasActive=$wasActive state=$connectionState")
@@ -754,8 +747,8 @@ private fun loadCachedServers() {
                 debugLog("remove: active server deleted, disconnecting")
                 disconnectVpnInternal()
             }
-            selectedServerId = if (selectedServerId == AUTO_SERVER_ID && autoSelectionCandidates(servers.toList()).isNotEmpty()) AUTO_SERVER_ID else servers.firstOrNull()?.id.orEmpty()
-            debugLog("remove: selectedServerId -> '${selectedServerId}'")
+            selectedServerId = if (selectedServerId.isAutoChoice()) selectedServerId else servers.firstOrNull()?.id.orEmpty()
+            debugLog("remove: selection updated")
             scope.launch { settingsStore?.setSelectedServerId(selectedServerId) }
         }
     }
@@ -775,7 +768,7 @@ private fun loadCachedServers() {
 
     /** Selects a server and persists the choice so the Home card survives restarts. */
     fun selectServer(serverId: String) {
-        debugLog("select id=$serverId state=$connectionState")
+        debugLog("select auto=${serverId.isAutoChoice()} state=$connectionState")
         selectedServerId = serverId
         scope.launch { settingsStore?.setSelectedServerId(serverId) }
     }
@@ -803,7 +796,7 @@ private fun loadCachedServers() {
      * olcRTC room / SOCKS port and the fresh attempt fails on top of the dying one.
      */
     fun restartConnection() {
-        debugLog("restart state=$connectionState server='$selectedServerId'")
+        debugLog("restart state=$connectionState")
         when (connectionState) {
             ConnectionState.DISCONNECTED -> startVpnInternal()
             ConnectionState.CONNECTED, ConnectionState.CONNECTING -> {
@@ -837,8 +830,25 @@ private fun loadCachedServers() {
 
     /** Connects to the currently selected server (no-op unless disconnected). */
     fun connectFromSystem() {
-        debugLog("connect from system state=$connectionState server='$selectedServerId'")
+        debugLog("connect from system state=$connectionState")
         if (connectionState == ConnectionState.DISCONNECTED) startVpnInternal()
+    }
+
+    // At cold start the DataStore collectors can return after the server list.
+    // Do not establish a default full tunnel while the per-app policy is still loading.
+    internal suspend fun routingSettingsReady(): Boolean {
+        val store = settingsStore ?: return false
+        val selected = store.selectedServerId.first()
+        fun entries(raw: String) = raw.lines().map { it.trim() }.filter { it.isNotBlank() }
+        return (selected.isEmpty() || selectedServerId == selected) &&
+            autoReconnect == store.autoReconnect.first() &&
+            splitTunnelEnabled == store.splitTunnelEnabled.first() &&
+            splitTunnelByApps == store.splitTunnelByApps.first() &&
+            splitTunnelOnly == store.splitTunnelOnly.first() &&
+            splitApps == entries(store.splitApps.first()) &&
+            splitDomains == entries(store.splitDomains.first()) &&
+            blockAds == store.blockAds.first() &&
+            (routingMode == RoutingMode.GLOBAL) == store.routingMode.first().equals("global", true)
     }
 
     fun onSystemVpnRevoked() {
@@ -853,11 +863,12 @@ private fun loadCachedServers() {
         connectionState = ConnectionState.DISCONNECTED
         lastConfig = ""
         stopTelemetrySimulation()
-        scope.launch(Dispatchers.IO) { singBoxManager?.stop() }
+        teardownJob = scope.launch(Dispatchers.IO) { singBoxManager?.stop() }
     }
 
     fun updateAutoReconnect(enabled: Boolean) {
         autoReconnect = enabled
+        appContext?.let { StickyResume.set(it, enabled && connectionState == ConnectionState.CONNECTED) }
         scope.launch { settingsStore?.setAutoReconnect(enabled) }
     }
 
@@ -876,6 +887,7 @@ private fun loadCachedServers() {
     }
 
     private fun stopVpnInternal(restartAfterStop: Boolean, restartToken: Long) {
+        appContext?.let { StickyResume.set(it, false) }
         connectivityJob?.cancel()
         autoFailoverJob?.cancel(); autoActiveServerId = null
         connectivityJob = null
@@ -970,12 +982,14 @@ private fun loadCachedServers() {
             connectJob?.cancel()
             connectJob = scope.launch {
                 try {
+                    teardownJob?.join()
                     debugLog("coroutine started, state=$connectionState")
                     if (gen != vpnGeneration) return@launch
                     val first = getSelectedServer()
                     debugLog("server=${first?.name}, proto=${first?.protocol}")
 
                     if (first == null) {
+                        if (selectedServerId.isAutoChoice()) vpnError = "auto-source"
                         debugLog("server is null, abort")
                         connectionState = ConnectionState.DISCONNECTED
                         return@launch
@@ -984,6 +998,7 @@ private fun loadCachedServers() {
                     val ok = singBoxManager?.ensureBinary() == true
                     debugLog("binary ok=$ok")
                     if (!ok) {
+                        vpnError = "engine-error"
                         connectionState = ConnectionState.DISCONNECTED
                         return@launch
                     }
@@ -1001,11 +1016,12 @@ private fun loadCachedServers() {
                             delay(800)
                             if (gen != vpnGeneration) return@launch
                         }
-                        markServerUsed(candidate.id)
-                        settingsStore?.setSelectedServerId(candidate.id)
+                        val choice = preserveAutoChoice(selectedServerId, candidate.id)
+                        markServerUsed(choice)
+                        settingsStore?.setSelectedServerId(choice)
                         val connected = connectAttempt(candidate, gen) { gen != vpnGeneration || !isActive }
                         if (connected) {
-                            selectedServerId = candidate.id
+                            selectedServerId = choice
                             debugLog("connected via ${candidate.name} (attempt ${index + 1}/${candidates.size})")
                             return@launch
                         }
@@ -1016,8 +1032,11 @@ private fun loadCachedServers() {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    debugLog("EXCEPTION: ${e.javaClass.simpleName}: ${e.message}\n${e.stackTraceToString()}")
-                    if (gen == vpnGeneration) connectionState = ConnectionState.DISCONNECTED
+                    debugLog("connect exception: ${e.javaClass.simpleName}")
+                    if (gen == vpnGeneration) {
+                        vpnError = if (e is IllegalArgumentException) "invalid-profile" else "engine-error"
+                        disconnectVpnInternal()
+                    }
                 }
             }
     }
@@ -1036,8 +1055,9 @@ private fun loadCachedServers() {
     ): Boolean {
         val sub = server.toSubServer()
         val automatic = server.id == AUTO_SERVER_ID
-        val autoOrdered = if (automatic) ru.redpillcloud.redshift.service.autoSelectionOrder(servers.toList()) else emptyList()
+        val autoOrdered = if (automatic) scopedAutoOrder(selectedServerId, servers.toList()) else emptyList()
         val autoCandidates = autoOrdered.map { it.toSubServer() }
+        if (automatic) recordAuto("config", autoCandidates.size)
         if (automatic && autoCandidates.isEmpty()) {
             vpnError = "invalid-profile"
             return false
@@ -1057,8 +1077,9 @@ private fun loadCachedServers() {
         // allow/deny (EXTRA_SPLIT_APPS) handles it, and a stale domain
         // list from a previous session must not leak into routing.
         val domainSplitEnabled = splitTunnelEnabled && !splitTunnelByApps
+        val controller = ControllerSession()
         val config = withContext(Dispatchers.IO) {
-            if (automatic) SingBoxConfigGenerator().generateAutoConfig(
+            if (automatic) SingBoxConfigGenerator(controller).generateAutoConfig(
                 autoCandidates,
                 filesDir,
                 if (domainSplitEnabled) splitDomains else emptyList(),
@@ -1067,7 +1088,7 @@ private fun loadCachedServers() {
                 bypassRussia = true,
                 bypassChina = false,
                 blockAds = blockAds
-            ) else SingBoxConfigGenerator().generateConfig(
+            ) else SingBoxConfigGenerator(controller).generateConfig(
                 sub,
                 SingBoxManager.SOCKS_PORT,
                 filesDir,
@@ -1081,13 +1102,12 @@ private fun loadCachedServers() {
             )
         }
         debugLog("config length=${config.length}")
-        lastConfig = config
-
         if (isCancelled()) {
             debugLog("connect aborted after config gen (generation changed)")
             return false
         }
 
+        lastConfig = config
         debugLog("TUN fd passing for all protocols")
         val intent1 = Intent(appContext, RedShiftVpnService::class.java).apply {
             action = RedShiftVpnService.ACTION_CONNECT_AWG
@@ -1107,27 +1127,29 @@ private fun loadCachedServers() {
             }
             putExtra(RedShiftVpnService.EXTRA_NOTIFICATIONS, vpnNotification)
         }
+        if (automatic) recordAuto("tun-request")
         RedShiftVpnService.clearStartError()
         appContext?.startService(intent1)
         // Race fix: on some OEMs (vivo) VpnService.Builder.establish() takes
         // ~10s, so poll up to 40s (was 10s) before giving up on the fd.
         // Must run off the main thread — Thread.sleep here would ANR the UI.
         val tunFd = withContext(Dispatchers.IO) {
-            var fd = -1
+            var fd = -1L
             for (i in 1..240) {
                 if (isCancelled() || gen != vpnGeneration || RedShiftVpnService.lastStartError != null) break
                 Thread.sleep(250)
-                fd = RedShiftVpnService.getLastTunFdRaw()
+                fd = RedShiftVpnService.tunSession()
                 if (fd > 0) break
             }
             fd
         }
-        debugLog("TUN fd=$tunFd after wait")
+        debugLog("TUN ready=${tunFd > 0} after wait")
         if (isCancelled() || gen != vpnGeneration) {
             debugLog("connect aborted after TUN wait (generation changed)")
             return false
         }
         if (tunFd <= 0) {
+            if (automatic) recordAuto("tun-failed")
             // TUN fd never arrived — fail-close instead of leaking via mixed SOCKS.
             debugLog("TUN fd not available, fail-close (no mixed fallback)")
             vpnError = when (RedShiftVpnService.lastFailureCode) {
@@ -1140,9 +1162,16 @@ private fun loadCachedServers() {
             teardownFailedAttempt()
             return false
         }
-        val started = withContext(Dispatchers.IO) { singBoxManager?.startWithTunFd(config, tunFd) == true }
+        if (automatic) recordAuto("core-start")
+        val started = withContext(Dispatchers.IO) {
+            singBoxManager?.restartIfCurrent(config, tunFd) {
+                gen == vpnGeneration && RedShiftVpnService.tunReady && RedShiftVpnService.tunSession() == tunFd
+            } == true
+        }
+        if (isCancelled() || gen != vpnGeneration) return false
         debugLog("sing-box started with tun fd=$started")
         if (!started) {
+            if (automatic) recordAuto("core-failed")
             // Fail-close: never fall back to mixed SOCKS (would leak UDP/DNS).
             debugLog("sing-box TUN failed, fail-close (no mixed fallback)")
             vpnError = "tun-error"
@@ -1151,6 +1180,7 @@ private fun loadCachedServers() {
         }
 
         connectionState = ConnectionState.CONNECTED
+        appContext?.let { StickyResume.set(it, autoReconnect) }
         coreRecoveryFailed = false
         recoveryPolicy.observe(true, false, false, android.os.SystemClock.elapsedRealtime())
         connectivityStatus = ConnectivityStatus.CHECKING
@@ -1177,13 +1207,14 @@ private fun loadCachedServers() {
                     reachable, hasUnderlyingNetwork(), autoReconnect,
                     android.os.SystemClock.elapsedRealtime()
                 )
-                if (shouldRecover) {
-                    val fd = RedShiftVpnService.getLastTunFdRaw()
+                if (shouldRecover && !recoveringTunnel) {
+                    val fd = RedShiftVpnService.tunSession()
                     val cfg = lastConfig
                     if (fd > 0 && cfg.isNotBlank()) {
                         recoveryAttempts++
                         recoveringTunnel = true
                         try {
+                            if (automatic) pauseAutoChecks()
                             val recovered = try {
                                 withContext(Dispatchers.IO) {
                                     if (isOlcrtc) {
@@ -1191,7 +1222,7 @@ private fun loadCachedServers() {
                                     } else {
                                         singBoxManager?.restartIfCurrent(cfg, fd) {
                                             gen == vpnGeneration && RedShiftVpnService.tunReady &&
-                                                RedShiftVpnService.getLastTunFdRaw() == fd
+                                                RedShiftVpnService.tunSession() == fd
                                         } == true
                                     }
                                 }
@@ -1200,7 +1231,10 @@ private fun loadCachedServers() {
                             } catch (_: Exception) {
                                 false
                             }
-                            if (gen == vpnGeneration && !isOlcrtc) coreRecoveryFailed = !recovered
+                            if (gen == vpnGeneration && !isOlcrtc) {
+                                coreRecoveryFailed = !recovered
+                                if (recovered && automatic) startAutoFailover(autoOrdered, gen, controller)
+                            }
                         } finally {
                             recoveringTunnel = false
                         }
@@ -1210,33 +1244,54 @@ private fun loadCachedServers() {
                 if (changed) delay(5_000)
             }
         }
-        if (automatic) startAutoFailover(autoOrdered, gen)
+        if (automatic) {
+            recordAuto("selector-start")
+            startAutoFailover(autoOrdered, gen, controller)
+        }
         debugLog("setting CONNECTED")
         totalDataUsedMb = 0.0
-        startSessionTimer()
+        startSessionTimer(autoOrdered, gen, controller)
         return true
     }
 
+    // A restarted selector starts at index zero. Discard its predecessor's
+    // pending decisions and cached winner before reusing the local controller.
+    private suspend fun pauseAutoChecks() {
+        autoActiveServerId = null
+        autoFailoverJob?.cancelAndJoin()
+    }
+
     /** Drives the core's selector group: sticky, priority-ordered failover (see AutoFailover). */
-    private fun startAutoFailover(ordered: List<Server>, gen: Long) {
+    private fun recordAuto(stage: String, candidates: Int? = null) {
+        val edit = appContext?.getSharedPreferences("redshift_diag_state", Context.MODE_PRIVATE)?.edit() ?: return
+        if (candidates != null) edit.putInt("auto_candidates", candidates)
+        edit.putString("auto_stage", stage).putLong("auto_time", System.currentTimeMillis()).apply()
+    }
+
+    private fun startAutoFailover(ordered: List<Server>, gen: Long, controller: ControllerSession) {
+        if (gen != vpnGeneration || connectionState != ConnectionState.CONNECTED || ordered.isEmpty()) return
         autoFailoverJob?.cancel()
         val tags = ordered.indices.map { "redshift-auto-$it" }
         val byTag = tags.zip(ordered).toMap()
         val reserve = byTag.filterValues { ru.redpillcloud.redshift.service.isReserveServer(it) }.keys
-        autoActiveServerId = ordered.firstOrNull()?.id
+        autoActiveServerId = null
         autoFailoverJob = scope.launch {
-            val failover = ru.redpillcloud.redshift.service.AutoFailover(SingBoxConfigGenerator.AUTO_OUTBOUND_TAG, tags, reserve)
+            val failover = ru.redpillcloud.redshift.service.AutoFailover(SingBoxConfigGenerator.AUTO_OUTBOUND_TAG, tags, reserve, ClashApi(controller))
             delay(1_500)
             var tick = 0
             while (isActive && gen == vpnGeneration && connectionState == ConnectionState.CONNECTED) {
                 val before = failover.current
                 if (before == null) failover.pickBest() else failover.tick(tryLeaveReserve = tick % 10 == 0)
+                if (!isActive || gen != vpnGeneration || connectionState != ConnectionState.CONNECTED) break
+                if (before == null || before != failover.current) {
+                    recordAuto(if (failover.current == null) "no-route" else if (before == null) "selected" else "switched")
+                }
                 failover.current?.let { tag ->
                     autoActiveServerId = byTag[tag]?.id
                     if (tag != before) debugLog("auto: route -> ${byTag[tag]?.name ?: tag}")
                 }
                 tick++
-                delay(if (failover.current == null) 10_000 else 30_000)
+                delay(failover.nextCheckMs)
             }
         }
     }
@@ -1259,9 +1314,9 @@ private fun loadCachedServers() {
         }
     }
 
-    private fun startSessionTimer() {
+    private fun startSessionTimer(ordered: List<Server>, gen: Long, controller: ControllerSession) {
         stopTelemetrySimulation()
-        val monitor = trafficMonitor ?: ru.redpillcloud.redshift.service.TrafficMonitor().also { trafficMonitor = it }
+        val monitor = TrafficMonitor(controller).also { trafficMonitor = it }
         var streamUp = 0.0
         var streamDown = 0.0
         monitor.start(object : ru.redpillcloud.redshift.service.TrafficMonitor.Listener {
@@ -1274,7 +1329,7 @@ private fun loadCachedServers() {
             }
         })
         timerJob = scope.launch {
-            while (connectionState == ConnectionState.CONNECTED) {
+            while (gen == vpnGeneration && connectionState == ConnectionState.CONNECTED) {
                 delay(1000)
                 sessionDurationSeconds++
 
@@ -1285,10 +1340,25 @@ private fun loadCachedServers() {
                         break
                     }
                     debugLog("watchdog: sing-box died, restarting")
-                    val fd = ru.redpillcloud.redshift.service.RedShiftVpnService.getLastTunFdRaw()
-                    val ok = if (fd > 0) {
-                        kotlinx.coroutines.withContext(Dispatchers.IO) { singBoxManager?.startWithTunFd(cfg, fd) == true }
-                    } else false
+                    val fd = ru.redpillcloud.redshift.service.RedShiftVpnService.tunSession()
+                    recoveringTunnel = true
+                    val ok = try {
+                        if (ordered.isNotEmpty()) pauseAutoChecks()
+                        fd > 0 && withContext(Dispatchers.IO) {
+                            singBoxManager?.restartIfCurrent(cfg, fd) {
+                                gen == vpnGeneration && RedShiftVpnService.tunReady &&
+                                    RedShiftVpnService.tunSession() == fd
+                            } == true
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        false
+                    } finally {
+                        recoveringTunnel = false
+                    }
+                    if (gen != vpnGeneration || connectionState != ConnectionState.CONNECTED) break
+                    if (ok && ordered.isNotEmpty()) startAutoFailover(ordered, gen, controller)
                     debugLog("watchdog: restart ok=$ok")
                     if (!ok) {
                         // Keep the VPN interface up to avoid exposing traffic on failure.
@@ -1305,10 +1375,12 @@ private fun loadCachedServers() {
         timerJob?.cancel()
         telemetryJob?.cancel()
         trafficMonitor?.stop()
+        trafficMonitor = null
         sessionDurationSeconds = 0L
     }
 
     private var importGeneration = 0L
+    private var accountGeneration = 0L
 
     private fun keepActiveServerDuringImport(previous: Server?, url: String) {
         if (connectionState == ConnectionState.DISCONNECTED || previous == null || previous.subscriptionUrl != url) return
@@ -1338,6 +1410,9 @@ private fun loadCachedServers() {
     }
 
     /** Refresh only the requested source, or all sources from the servers screen. */
+    private fun supportSuffix(code: String?): String =
+        if (code == null) "" else " · " + t("subscription_support_code") + " " + code
+
     fun refreshSubscriptions(url: String? = null) {
         val store = settingsStore ?: return
         if (isImporting || isRefreshingSubscriptions) return
@@ -1348,8 +1423,12 @@ private fun loadCachedServers() {
         scope.launch {
             try {
                 var successes = 0
+                var firstCode: String? = null
                 for (item in urls) {
-                    if (withContext(Dispatchers.IO) { ru.redpillcloud.redshift.service.SubscriptionRefresher.refreshOne(store, item) }) successes++
+                    if (withContext(Dispatchers.IO) {
+                            ru.redpillcloud.redshift.service.SubscriptionRefresher.refreshOne(store, item,
+                                onSupportCode = { if (firstCode == null) firstCode = it })
+                        }) successes++
                 }
                 if (successes > 0 && connectionState == ConnectionState.DISCONNECTED) {
                     reconcileCachedServers(store.cachedServersJson.first(), store.hiddenServers.first())
@@ -1357,8 +1436,8 @@ private fun loadCachedServers() {
                 val shownLive = successes > 0 && connectionState == ConnectionState.CONNECTED &&
                     applyCacheWhileConnected(store.cachedServersJson.first(), store.hiddenServers.first())
                 subscriptionRefreshMessage = when {
-                    successes == 0 -> t("subscription_refresh_failed")
-                    successes < urls.size -> t("subscription_refresh_partial")
+                    successes == 0 -> t("subscription_refresh_failed") + supportSuffix(firstCode)
+                    successes < urls.size -> t("subscription_refresh_partial") + supportSuffix(firstCode)
                     connectionState != ConnectionState.DISCONNECTED && !shownLive -> t("subscription_refresh_connected")
                     else -> t("subscription_refresh_success")
                 }
@@ -1387,7 +1466,7 @@ private fun loadCachedServers() {
                     if (remainingUrls.isEmpty()) AutoRefreshScheduler.cancel(it)
                     if (removedCurrent) ExpiryReminderScheduler.cancel(it)
                 }
-                val removedSelected = servers.any { it.subscriptionUrl == url && (it.id == selectedServerId || selectedServerId == AUTO_SERVER_ID) }
+                val removedSelected = servers.any { it.subscriptionUrl == url && (it.id == selectedServerId || autoIncludes(selectedServerId, it)) }
                 if (removedSelected && connectionState != ConnectionState.DISCONNECTED) disconnectVpnInternal()
                 servers.removeAll { it.subscriptionUrl == url }
                 recentServers.removeAll { it.subscriptionUrl == url }
@@ -1398,7 +1477,7 @@ private fun loadCachedServers() {
                     subscriptionExpiry = ""
                 }
                 if (removedSelected) {
-                    selectedServerId = if (selectedServerId == AUTO_SERVER_ID && autoSelectionCandidates(servers.toList()).isNotEmpty()) AUTO_SERVER_ID else servers.firstOrNull()?.id.orEmpty()
+                    selectedServerId = if (selectedServerId.isAutoChoice()) selectedServerId else servers.firstOrNull()?.id.orEmpty()
                     store.setSelectedServerId(selectedServerId)
                 }
             } catch (e: Exception) {
@@ -1430,6 +1509,7 @@ private fun loadCachedServers() {
     fun importSubscription(url: String, restoreDeleted: Boolean = true) {
         if (url.isBlank() || isImporting || isRefreshingSubscriptions) return
         val generation = ++importGeneration
+        val account = accountGeneration
         isImporting = true
         importError = null
         importNotice = null
@@ -1439,6 +1519,7 @@ private fun loadCachedServers() {
             val throughVpn = connectionState == ConnectionState.CONNECTED && RedShiftVpnService.tunReady
             val client = SubscriptionClient(useVpnProxy = throughVpn)
             val result = client.fetchSubscription(url)
+            if (generation != importGeneration) return@launch
             appContext?.getSharedPreferences("redshift_diag_state", Context.MODE_PRIVATE)?.edit()
                 ?.putString("import_result", if (result.error.isEmpty() && result.servers.isEmpty()) "empty" else result.failureCode)
                 ?.putString("import_route", if (throughVpn) "vpn" else "direct")
@@ -1448,22 +1529,13 @@ private fun loadCachedServers() {
                 val validHttpUrl = runCatching { java.net.URI(url) }.getOrNull()?.let {
                     (it.scheme.equals("http", true) || it.scheme.equals("https", true)) && !it.host.isNullOrBlank() && it.userInfo == null
                 } == true
-                val canSavePending = validHttpUrl && (
-                    result.failureCode in setOf("timeout", "dns", "connection", "network", "http_403", "http_429") ||
-                        result.failureCode.matches(Regex("http_5[0-9][0-9]"))
-                    )
+                val canSavePending = validHttpUrl &&
+                    ru.redpillcloud.redshift.service.SubscriptionRecovery.temporaryFailure(result.failureCode)
                 if (canSavePending) {
                     val store = settingsStore ?: error("Settings unavailable")
-                    if (subscriptionUrl != url) {
-                        subscriptionPlan = ""
-                        subscriptionExpiry = ""
-                        store.setTariffName("")
-                        store.setSubscriptionExpiry("")
-                        store.setSubscriptionExpiryTs(0L)
-                    }
-                    store.setSubscriptionUrl(url, restoreOnRefresh = restoreDeleted)
-                    subscriptionUrl = url
-                    importNotice = t("subscription_saved_pending")
+                    store.setSubscriptionUrl(url, restoreOnRefresh = restoreDeleted, pendingOnly = true)
+                    subscriptionUrl = store.subscriptionUrl.first()
+                    importNotice = t("subscription_saved_pending") + supportSuffix(result.supportCode)
                     if (autoRefresh) appContext?.let { AutoRefreshScheduler.schedule(it, autoRefreshInterval.toLong()) }
                     return@launch
                 }
@@ -1474,13 +1546,12 @@ private fun loadCachedServers() {
                     "connection" -> t("import_connection_error")
                     "network" -> t("import_network_error")
                     else -> result.error
-                }
+                } + supportSuffix(result.supportCode)
                 debugLog("import failed")
             } else if (result.servers.isNotEmpty()) {
                 val isSingleCustomLink = SubscriptionClient.isDirectProfile(url)
                 val previousSelected = getSelectedServer()
-                val dbgFirst = result.servers.first()
-                debugLog("import OK: n=${result.servers.size} first=${dbgFirst.protocol} ${dbgFirst.address}:${dbgFirst.port} psk=${dbgFirst.presharedKey.isNotEmpty()} priv=${dbgFirst.privateKey.isNotEmpty()} srvPub=${dbgFirst.serverPublicKey.isNotEmpty()} awgParams=${if (dbgFirst.awgParams.isBlank()) "-" else "yes"}")
+                debugLog("import OK n=${result.servers.size}")
                 if (restoreDeleted || settingsStore?.hasPendingRestore(url) == true) restoreDeletedForImportedServers(result.servers)
 
                 // A single custom node (Amnezia vpn:// deeplink et al.) is NOT a
@@ -1491,7 +1562,7 @@ if (isSingleCustomLink) {
                 keepActiveServerDuringImport(previousSelected, url)
                 cacheServersToStore(result.servers, url)
                 val first = result.servers.first()
-                if (connectionState == ConnectionState.DISCONNECTED && selectedServerId != AUTO_SERVER_ID && servers.any { it.id == first.id }) {
+                if (connectionState == ConnectionState.DISCONNECTED && !selectedServerId.isAutoChoice() && servers.any { it.id == first.id }) {
                     selectedServerId = first.id
                     settingsStore?.let { it.setSelectedServerId(first.id) }
                 }
@@ -1505,7 +1576,7 @@ if (isSingleCustomLink) {
                 keepActiveServerDuringImport(previousSelected, url)
 
                 val first = result.servers.first()
-                if (connectionState == ConnectionState.DISCONNECTED && selectedServerId != AUTO_SERVER_ID && servers.any { it.id == first.id }) {
+                if (connectionState == ConnectionState.DISCONNECTED && !selectedServerId.isAutoChoice() && servers.any { it.id == first.id }) {
                     selectedServerId = first.id
                     settingsStore?.let { store ->
                         store.setSelectedServerId(first.id)
@@ -1540,15 +1611,8 @@ if (isSingleCustomLink) {
 
                 // An opaque subscription token is not a Telegram ID. Only a numeric
                 // ID supplied by the URL or profile can be used for account lookups.
-                val userIdFromUrl = url.substringAfterLast("/").substringBefore("?").trim()
-                val resolvedUserId = userIdFromUrl.toLongOrNull() ?: profile?.username?.trim()?.toLongOrNull()
-                if (resolvedUserId != null) {
-                    settingsStore?.setUserId(resolvedUserId.toString())
-                    if (profile != null) {
-                        telegramToken = resolvedUserId.toString()
-                        isLoggedIn = true
-                    }
-                }
+                val resolvedUserId = ru.redpillcloud.redshift.service.SubscriptionRecovery
+                    .accountHint(url, apiBaseUrl, profile?.username)
 
                 settingsStore?.setTariffName(subscriptionPlan)
                 settingsStore?.setSubscriptionExpiry(subscriptionExpiry)
@@ -1585,8 +1649,9 @@ if (isSingleCustomLink) {
                 subscriptionUrl = url
                 // The list and cache are already ready. Account enrichment is optional
                 // and must not keep the import sheet open while the API is slow.
-                if (resolvedUserId != null) refreshImportedAccount(resolvedUserId, url, generation)
-                pingAllServers()
+                if (resolvedUserId != null && account == accountGeneration)
+                    refreshImportedAccount(resolvedUserId, url, generation, account)
+                pingAllServers(background = true)
             } else {
                 importError = "No servers found in subscription"
             }
@@ -1602,32 +1667,19 @@ if (isSingleCustomLink) {
         }
     }
 
-    private fun refreshImportedAccount(id: Long, url: String, generation: Long) {
+    private fun refreshImportedAccount(id: Long, url: String, generation: Long, account: Long) {
         scope.launch {
+            if (account != accountGeneration || generation != importGeneration || subscriptionUrl != url) return@launch
+            val api = apiClient
             val (user, sub) = coroutineScope {
-                val userRequest = async { apiClient.getUser(id) }
-                val subscriptionRequest = async { apiClient.getSubscription(id) }
+                val userRequest = async { api.getUser(id) }
+                val subscriptionRequest = async { api.getSubscription(id) }
                 userRequest.await() to subscriptionRequest.await()
             }
-            if (generation != importGeneration || subscriptionUrl != url) return@launch
-            if (user != null) {
-                userInfo = user
-                telegramToken = id.toString()
-                isLoggedIn = true
-                user.subscription?.tariff?.let { subscriptionPlan = it }
-                user.subscription?.expiresAt?.let { subscriptionExpiry = it }
-            }
-            if (sub != null) {
-                if (subscriptionPlan.isBlank()) subscriptionPlan = sub.tariff
-                if (subscriptionExpiry.isBlank()) subscriptionExpiry = sub.expiresAt.take(10)
-            }
-            settingsStore?.setTariffName(subscriptionPlan)
-            settingsStore?.setSubscriptionExpiry(subscriptionExpiry)
-            val expiry = expiresAtToMillis(subscriptionExpiry)
-            if (expiry > 0) {
-                settingsStore?.setSubscriptionExpiryTs(expiry)
-                appContext?.let { ExpiryReminderScheduler.schedule(it) }
-            }
+            if (user == null || user.userId != id) return@launch
+            val details = user.subscription ?: sub
+            acceptAccount(user, url, generation, account,
+                details?.tariff ?: subscriptionPlan, details?.expiresAt ?: subscriptionExpiry)
         }
     }
 
@@ -1679,50 +1731,56 @@ if (isSingleCustomLink) {
         throw IllegalStateException("Server cache changed repeatedly during import")
     }
 
+    private suspend fun acceptAccount(
+        user: UserInfo, source: String, generation: Long, account: Long,
+        plan: String = user.subscription?.tariff ?: "No subscription",
+        expiry: String = user.subscription?.expiresAt ?: ""
+    ) {
+        fun current() = generation == importGeneration && account == accountGeneration && subscriptionUrl == source
+        if (!current() || user.userId <= 0) return
+        val ts = expiresAtToMillis(expiry)
+        if (settingsStore?.saveAccountIfSelected(source, user.userId, plan, expiry, ts) != true || !current()) return
+        userInfo = user
+        telegramToken = user.userId.toString()
+        isLoggedIn = true
+        subscriptionPlan = plan
+        subscriptionExpiry = expiry
+        if (ts > 0) appContext?.let { ExpiryReminderScheduler.schedule(it) }
+    }
+
     fun login(tgId: Long) {
+        if (tgId <= 0) return
+        val account = ++accountGeneration
+        val generation = importGeneration
+        val source = subscriptionUrl
+        val api = apiClient
         loginError = null
         isLoadingUser = true
-
         scope.launch {
-            val user = apiClient.getUser(tgId)
-            if (user != null) {
-                userInfo = user
-                telegramToken = tgId.toString()
-                isLoggedIn = true
-                subscriptionPlan = user.subscription?.tariff ?: "No subscription"
-                subscriptionExpiry = user.subscription?.expiresAt ?: ""
-                settingsStore?.setUserId(tgId.toString())
-                settingsStore?.setTariffName(subscriptionPlan)
-                settingsStore?.setSubscriptionExpiry(subscriptionExpiry)
-                val ts = expiresAtToMillis(user.subscription?.expiresAt)
-                if (ts > 0) {
-                    settingsStore?.setSubscriptionExpiryTs(ts)
-                    ru.redpillcloud.redshift.service.ExpiryReminderScheduler.schedule(appContext!!)
+            try {
+                val user = api.getUser(tgId)
+                if (account != accountGeneration || generation != importGeneration || source != subscriptionUrl) return@launch
+                if (user != null && user.userId == tgId) {
+                    acceptAccount(user, source, generation, account)
+                } else {
+                    loginError = "User not found or API error"
                 }
-            } else {
-                loginError = "User not found or API error"
-                isLoggedIn = false
+            } finally {
+                if (account == accountGeneration) isLoadingUser = false
             }
-            isLoadingUser = false
         }
     }
 
     fun refreshUserData(tgId: Long) {
-        if (!isLoggedIn) return
+        if (!isLoggedIn || tgId <= 0 || telegramToken != tgId.toString()) return
+        val account = accountGeneration
+        val generation = importGeneration
+        val source = subscriptionUrl
+        val api = apiClient
         scope.launch {
-            val user = apiClient.getUser(tgId)
-            if (user != null) {
-                userInfo = user
-                subscriptionPlan = user.subscription?.tariff ?: "No subscription"
-                subscriptionExpiry = user.subscription?.expiresAt ?: ""
-                settingsStore?.setTariffName(subscriptionPlan)
-                settingsStore?.setSubscriptionExpiry(subscriptionExpiry)
-                val ts = expiresAtToMillis(user.subscription?.expiresAt)
-                if (ts > 0) {
-                    settingsStore?.setSubscriptionExpiryTs(ts)
-                    ru.redpillcloud.redshift.service.ExpiryReminderScheduler.schedule(appContext!!)
-                }
-            }
+            val user = api.getUser(tgId)
+            if (user != null && user.userId == tgId && isLoggedIn && telegramToken == tgId.toString())
+                acceptAccount(user, source, generation, account)
         }
     }
 
@@ -1734,6 +1792,8 @@ if (isSingleCustomLink) {
     }
 
     fun logout() {
+        accountGeneration++
+        isLoadingUser = false
         telegramToken = ""
         isLoggedIn = false
         userInfo = null
@@ -1741,9 +1801,7 @@ if (isSingleCustomLink) {
         subscriptionExpiry = ""
         loginError = null
         scope.launch {
-            settingsStore?.setUserId("")
-            settingsStore?.setTariffName("")
-            settingsStore?.setSubscriptionExpiry("")
+            settingsStore?.clearAccount()
         }
         servers.removeAll { it.id == "telegram_custom" }
     }

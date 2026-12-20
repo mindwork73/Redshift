@@ -53,6 +53,8 @@ import ru.redpillcloud.redshift.ui.formatPing
 import ru.redpillcloud.redshift.ui.formatSpeedLabel
 import ru.redpillcloud.redshift.ui.icons.AppIcons
 import ru.redpillcloud.redshift.ui.t
+import ru.redpillcloud.redshift.ui.rememberAutoAction
+import ru.redpillcloud.redshift.service.isAutoChoice
 
 private val SceneTop = Color(0xFF041A0E)
 private val SceneBottom = Color(0xFF020B06)
@@ -107,7 +109,11 @@ fun HomeScreen(onOpenServers: () -> Unit, onOpenSpeedTest: () -> Unit) {
 @Composable
 private fun StatusPill(state: ConnectionState) {
     val (dot, text) = when (state) {
-        ConnectionState.CONNECTED -> Neon.Mint to "${t("connected")} · ${formatDuration(RedShiftState.sessionDurationSeconds)}"
+        ConnectionState.CONNECTED -> when (RedShiftState.connectivityStatus) {
+            ConnectivityStatus.CHECKING -> Color(0xFFFFD60A) to t("tunnel_pending")
+            ConnectivityStatus.UNCONFIRMED -> Color(0xFFFFD60A) to t("tunnel_no_confirmation")
+            else -> Neon.Mint to "${t("connected")} · ${formatDuration(RedShiftState.sessionDurationSeconds)}"
+        }
         ConnectionState.CONNECTING -> Color(0xFFFFD60A) to t("connecting")
         ConnectionState.DISCONNECTED -> Color(0xFFFF6B5E) to t("home_not_protected")
     }
@@ -206,14 +212,15 @@ private fun ServerCard(server: Server?, connected: Boolean, onOpenServers: () ->
 @Composable
 private fun QuickPick(server: Server?, compact: Boolean, onOpenServers: () -> Unit) {
     val autoAvailable = autoSelectionCandidates(RedShiftState.servers.toList()).isNotEmpty()
-    val autoActive = RedShiftState.selectedServerId == AUTO_SERVER_ID
+    val autoActive = RedShiftState.selectedServerId.isAutoChoice()
+    val chooseAuto = rememberAutoAction()
     val big = if (compact) 64.dp else 74.dp
     val small = if (compact) 46.dp else 52.dp
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.Top) {
         Shortcut(Modifier.weight(1f), label = t("smart_auto_name"), caption = null) {
             Box(Modifier.size(small).clip(CircleShape).background(if (autoActive) Neon.MintSoft else Color(0xFF1C3326))
                 .border(if (autoActive) 2.dp else 1.dp, if (autoActive) Neon.Mint else Neon.CardBorder, CircleShape)
-                .clickable(enabled = autoAvailable) { RedShiftState.selectServer(AUTO_SERVER_ID); RedShiftState.restartConnection() },
+                .clickable(enabled = autoAvailable, onClick = chooseAuto),
                 contentAlignment = Alignment.Center) {
                 Icon(AppIcons.Route, contentDescription = t("smart_auto_name"), tint = if (autoActive) Neon.Mint else Color.White, modifier = Modifier.size(22.dp))
             }

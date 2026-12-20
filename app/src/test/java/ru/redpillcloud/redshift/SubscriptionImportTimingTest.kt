@@ -31,6 +31,87 @@ class SubscriptionImportTimingTest {
     @Before fun setup() { Dispatchers.setMain(dispatcher) }
     @After fun tearDown() { Dispatchers.resetMain() }
 
+    @Test fun periodicRetriesAreBoundedAndDoNotReplayRefusals() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        WorkManagerTestInitHelper.initializeTestWorkManager(context)
+        val store = ru.redpillcloud.redshift.service.SettingsStore(context)
+        fun runCase(vararg codes: Int, attempt: Int = 0, retry: Boolean = false) {
+            val socket = ServerSocket(0, 4, java.net.InetAddress.getByName("127.0.0.1")).apply { soTimeout = 7000 }
+            val response = thread(isDaemon = true) {
+                socket.use { s -> codes.forEach { code ->
+                    s.accept().use { peer ->
+                        val reader = peer.getInputStream().bufferedReader()
+                        while (!reader.readLine().isNullOrEmpty()) { }
+                        peer.getOutputStream().write("HTTP/1.1 $code Mock\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".toByteArray())
+                    }
+                } }
+            }
+            kotlinx.coroutines.runBlocking {
+                store.clearSavedServersAndSubscriptions()
+                store.setAutoRefresh(true)
+                for (n in codes.indices) store.setSubscriptionUrl("http://127.0.0.1:${socket.localPort}/case$n")
+                val worker = androidx.work.testing.TestListenableWorkerBuilder<ru.redpillcloud.redshift.service.SubscriptionRefreshWorker>(
+                    context, runAttemptCount = attempt
+                ).build()
+                val expected = if (retry) androidx.work.ListenableWorker.Result.retry() else androidx.work.ListenableWorker.Result.success()
+                assertEquals(expected, worker.doWork())
+                assertEquals(codes.size, store.subscriptionUrls.first().size)
+            }
+            response.join(8000)
+            assertFalse(response.isAlive)
+        }
+        runCase(503, retry = true)
+        runCase(503, attempt = 2)
+        runCase(403)
+        runCase(429, 503)
+        runCase(502, 410)
+    }
+
+    @Test fun failedNewSourceCannotTakeOverSavedPlan() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        WorkManagerTestInitHelper.initializeTestWorkManager(context)
+        val store = ru.redpillcloud.redshift.service.SettingsStore(context)
+        val current = "https://unit.invalid/sub/existing"
+        kotlinx.coroutines.runBlocking {
+            store.clearSavedServersAndSubscriptions()
+            store.setSubscriptionUrl(current)
+            store.setTariffName("Existing")
+            store.setSubscriptionExpiry("2031-01-01")
+            store.setSubscriptionExpiryTs(1924992000L)
+        }
+        RedShiftState.init(context)
+        dispatcher.scheduler.runCurrent()
+        for (code in listOf(503, 403, 429)) {
+            val socket = ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1")).apply { soTimeout = 7000 }
+            val url = "http://127.0.0.1:${socket.localPort}/case$code"
+            val response = thread(isDaemon = true) {
+                socket.use { s -> s.accept().use { peer ->
+                    val reader = peer.getInputStream().bufferedReader()
+                    while (!reader.readLine().isNullOrEmpty()) { }
+                    peer.getOutputStream().write("HTTP/1.1 $code Mock\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".toByteArray())
+                } }
+            }
+            RedShiftState.importSubscription(url)
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8)
+            while (RedShiftState.isImporting && System.nanoTime() < deadline) {
+                dispatcher.scheduler.runCurrent()
+                Thread.sleep(20)
+            }
+            response.join(8000)
+            dispatcher.scheduler.runCurrent()
+            assertFalse(RedShiftState.isImporting)
+            assertEquals(code == 503, url in store.getBlockingSubscriptionUrls())
+            assertEquals(code == 503, RedShiftState.importNotice != null)
+            assertEquals(code != 503, RedShiftState.importError != null)
+            kotlinx.coroutines.runBlocking {
+                assertTrue(store.subscriptionUrl.first() == current)
+                assertEquals("Existing", store.tariffName.first())
+                assertEquals("2031-01-01", store.subscriptionExpiry.first())
+                assertEquals(1924992000L, store.subscriptionExpiryTs.first())
+            }
+        }
+    }
+
     @Test fun unreachableSubscriptionIsSavedForLaterWithoutDeletingServers() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         WorkManagerTestInitHelper.initializeTestWorkManager(context)

@@ -13,6 +13,15 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.ui.unit.dp
+import ru.redpillcloud.redshift.service.UpdateChecker
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -22,6 +31,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -33,6 +43,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import ru.redpillcloud.redshift.ui.components.NavBar
 import ru.redpillcloud.redshift.ui.home.HomeScreen
 import ru.redpillcloud.redshift.ui.home.SpeedTestScreen
@@ -164,58 +177,159 @@ fun MainAppContainer() {
     }
 }
 
+private enum class UpdatePhase { CHECK, OFFER, DOWNLOAD, READY, PERMISSION, ERROR, INSTALL_ERROR }
+
 @Composable
 private fun UpdateDialog() {
     val update = RedShiftState.availableUpdate ?: return
-    val installing = remember { mutableStateOf(false) }
-    var downloadProgress by remember(update.tagName) { mutableStateOf<Int?>(null) }
-    var downloadFailed by remember(update.tagName) { mutableStateOf(false) }
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    androidx.compose.runtime.key(update.tagName, update.sha256) { UpdatePrompt(update) }
+}
 
+@Composable
+internal fun UpdatePrompt(
+    update: UpdateChecker.UpdateInfo,
+    launchInstaller: (Context, java.io.File) -> Boolean = UpdateChecker::installApk
+) {
+    val context = LocalContext.current
+    val app = context.applicationContext
+    val scope = rememberCoroutineScope()
+    var phase by remember { mutableStateOf(UpdatePhase.CHECK) }
+    var received by remember { mutableStateOf(0L) }
+    var expected by remember { mutableStateOf(update.sizeBytes) }
+    var waitingFor by rememberSaveable { mutableStateOf("") }
+
+    fun showInstaller(file: java.io.File) {
+        phase = when {
+            !UpdateChecker.canInstall(app) -> UpdatePhase.PERMISSION
+            runCatching { launchInstaller(app, file) }.getOrDefault(false) -> UpdatePhase.READY
+            else -> UpdatePhase.INSTALL_ERROR
+        }
+    }
+
+    fun finishPermissionRequest() {
+        // Consume on the UI thread before launching work. The activity result
+        // and ON_RESUME can arrive in either order, or only one may arrive.
+        val requested = waitingFor
+        if (requested.isEmpty()) return
+        waitingFor = ""
+        if (requested == update.sha256) {
+            phase = UpdatePhase.CHECK
+            scope.launch {
+                val file = UpdateChecker.cachedApk(app, update, returnedFromSettings = true)
+                if (file != null) showInstaller(file) else phase = UpdatePhase.OFFER
+            }
+        }
+    }
+
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        finishPermissionRequest()
+    }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle, update.sha256) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) finishPermissionRequest()
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(Unit) {
+        val cached = UpdateChecker.cachedApk(app, update)
+        if (phase == UpdatePhase.CHECK && waitingFor.isEmpty()) {
+            phase = when {
+                cached == null -> UpdatePhase.OFFER
+                UpdateChecker.canInstall(app) -> UpdatePhase.READY
+                else -> UpdatePhase.PERMISSION
+            }
+        }
+    }
+
+    fun requestPermission() {
+        phase = UpdatePhase.CHECK
+        scope.launch {
+            if (!UpdateChecker.rememberPermissionRequest(app, update)) {
+                phase = UpdatePhase.OFFER
+                return@launch
+            }
+            waitingFor = update.sha256
+            phase = UpdatePhase.PERMISSION
+            runCatching { permission.launch(UpdateChecker.installPermissionIntent(context)) }
+                .onFailure { finishPermissionRequest() }
+        }
+    }
+
+    val busy = phase == UpdatePhase.DOWNLOAD || phase == UpdatePhase.CHECK
+    val ready = phase == UpdatePhase.READY || phase == UpdatePhase.PERMISSION || phase == UpdatePhase.INSTALL_ERROR
     AlertDialog(
-        onDismissRequest = { RedShiftState.clearUpdateDialog() },
-        title = { Text(text = t("update_available")) },
+        onDismissRequest = { if (!busy) RedShiftState.clearUpdateDialog() },
+        title = { Text(text = t("update_available") + " " + update.versionName) },
         text = {
-            Text(
-                text = "${update.versionName}\n\n${update.changelog.take(500)}" +
-                    if (downloadFailed) "\n\n${t("update_download_failed")}" else "",
-                color = VpnColors.TextSecondary
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (busy || ready) {
+                    val progress = when {
+                        ready -> 1f
+                        expected > 0 && phase == UpdatePhase.DOWNLOAD -> (received.toFloat() / expected).coerceIn(0f, 1f)
+                        else -> null
+                    }
+                    val bar = Modifier.fillMaxWidth().height(6.dp)
+                    if (progress == null) {
+                        LinearProgressIndicator(modifier = bar, color = VpnColors.Accent)
+                    } else {
+                        LinearProgressIndicator(progress = { progress }, modifier = bar, color = VpnColors.Accent)
+                    }
+                    val status = when (phase) {
+                        UpdatePhase.PERMISSION -> t("update_permission")
+                        UpdatePhase.INSTALL_ERROR -> t("update_install_failed")
+                        UpdatePhase.READY -> t("update_ready")
+                        UpdatePhase.DOWNLOAD -> if (progress == 1f) t("update_verify")
+                            else t("update_downloading") + (progress?.let { " ${(it * 100).toInt()}%" } ?: "")
+                        else -> t("update_verify")
+                    }
+                    Text(status, color = VpnColors.TextPrimary)
+                    if (phase == UpdatePhase.DOWNLOAD) {
+                        fun size(n: Long) = android.text.format.Formatter.formatShortFileSize(context, n)
+                        Text(size(received) + if (expected > 0) " / " + size(expected) else "")
+                    }
+                }
+                if (phase == UpdatePhase.ERROR) Text(t("update_download_failed"))
+                if (!busy && !ready && update.changelog.isNotBlank()) {
+                    Text(update.changelog.take(500), modifier = Modifier.verticalScroll(rememberScrollState()))
+                }
+            }
         },
         containerColor = VpnColors.Background,
         titleContentColor = VpnColors.TextPrimary,
         textContentColor = VpnColors.TextSecondary,
         confirmButton = {
-            TextButton(
-                enabled = !installing.value,
-                onClick = {
-                    installing.value = true
-                    downloadFailed = false
-                    downloadProgress = null
-                    val appCtx = context.applicationContext
+            if (!busy) TextButton(onClick = {
+                if (ready && !UpdateChecker.canInstall(app)) {
+                    requestPermission()
+                } else {
+                    val reuseOnly = ready
+                    received = 0
+                    expected = update.sizeBytes
+                    phase = if (reuseOnly) UpdatePhase.CHECK else UpdatePhase.DOWNLOAD
                     scope.launch {
-                        val apk = ru.redpillcloud.redshift.service.UpdateChecker.downloadApk(appCtx, update.apkUrl, update.sha256) { copied, total ->
-                            val expected = total.takeIf { it > 0 } ?: update.sizeBytes
-                            if (expected > 0) scope.launch { downloadProgress = ((copied * 100 / expected).coerceIn(0, 100)).toInt() }
-                        }
-                        installing.value = false
-                        if (apk != null) {
-                            val started = ru.redpillcloud.redshift.service.UpdateChecker.installApk(appCtx, apk)
-                            if (!started) {
-                                ru.redpillcloud.redshift.service.UpdateChecker.openInstallPermissionSettings(appCtx)
+                        val apk = if (reuseOnly) UpdateChecker.cachedApk(app, update)
+                        else UpdateChecker.downloadApk(app, update.apkUrl, update.sha256) { copied, total ->
+                            scope.launch {
+                                received = copied
+                                expected = total.takeIf { it > 0 } ?: update.sizeBytes
                             }
-                            RedShiftState.clearUpdateDialog()
-                        } else {
-                            downloadFailed = true
+                        }
+                        when {
+                            apk == null -> phase = if (reuseOnly) UpdatePhase.OFFER else UpdatePhase.ERROR
+                            !UpdateChecker.canInstall(app) -> requestPermission()
+                            else -> showInstaller(apk)
                         }
                     }
                 }
-            ) {
-                Text(
-                    text = if (installing.value) t("update_downloading") + (downloadProgress?.let { " $it%" } ?: "") else t("update_now"),
-                    color = VpnColors.Accent
-                )
+            }) {
+                Text(t(when {
+                    ready && !UpdateChecker.canInstall(app) -> "update_permission_button"
+                    ready -> "update_install"
+                    else -> "update_now"
+                }), color = VpnColors.Accent)
             }
         },
         dismissButton = {

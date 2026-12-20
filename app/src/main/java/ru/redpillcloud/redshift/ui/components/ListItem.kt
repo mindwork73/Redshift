@@ -86,6 +86,7 @@ fun ListItem(
     minHeight: Dp = RedSize.ListRow,
     titleColor: Color = VpnColors.TextPrimary,
     enabled: Boolean = true,
+    wrapLabels: Boolean = false,
     trailing: (@Composable RowScope.() -> Unit)? = null,
     onClick: (() -> Unit)? = null
 ) {
@@ -118,7 +119,7 @@ fun ListItem(
                     text = title,
                     style = RedType.Body,
                     color = if (enabled) titleColor else VpnColors.TextTertiary,
-                    maxLines = 1,
+                    maxLines = if (wrapLabels) Int.MAX_VALUE else 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 if (!subtitle.isNullOrEmpty()) {
@@ -127,7 +128,7 @@ fun ListItem(
                         text = subtitle,
                         style = RedType.Caption,
                         color = VpnColors.TextTertiary,
-                        maxLines = 1,
+                        maxLines = if (wrapLabels) Int.MAX_VALUE else 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
